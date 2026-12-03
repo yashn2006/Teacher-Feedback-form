@@ -6,15 +6,19 @@ import { db } from './server/db';
 
 async function startServer() {
   assertConfig();
-  const app = createApp();
+  const apiOnly = process.argv.includes('--api-only');
+  if (apiOnly && (!config.isProd || config.apiProxySecret.length < 32)) {
+    throw new Error('API-only mode requires NODE_ENV=production and API_PROXY_SECRET (at least 32 characters).');
+  }
+  const app = createApp(apiOnly ? config.apiProxySecret : undefined);
 
-  if (config.isProd) {
+  if (!apiOnly && config.isProd) {
     const distPath = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
-  } else {
+  } else if (!apiOnly) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

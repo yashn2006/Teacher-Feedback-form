@@ -30,6 +30,8 @@ export const config = {
 
   /** Number of reverse proxies in front of the app (Cloud Run, Render, etc. = 1). */
   trustProxy: Number(process.env.TRUST_PROXY ?? 0),
+  /** Shared with the Cloudflare Pages Function in API-only deployments. */
+  apiProxySecret: process.env.API_PROXY_SECRET ?? '',
 
   ai: {
     provider: pickAiProvider(),

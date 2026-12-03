@@ -1,6 +1,9 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import helmet from 'helmet';
+import { PROXY_CLIENT_IP_HEADER, PROXY_SECRET_HEADER } from '../shared/pagesProxy';
 import { config } from './config';
 import { db } from './db';
 import { errorHandler } from './errors';
@@ -12,10 +15,14 @@ import { studentRouter } from './routes/student';
 import { teacherAiReportRouter } from './routes/teacherAiReports';
 
 /** The API only. server.ts adds the React app (Vite in development, static files in production). */
-export function createApp() {
+export function createApp(pagesProxySecret?: string) {
   const app = express();
+  const proxySecretHash = pagesProxySecret
+    ? createHash('sha256').update(pagesProxySecret).digest()
+    : undefined;
 
-  if (config.trustProxy > 0) app.set('trust proxy', config.trustProxy);
+  if (proxySecretHash) app.set('trust proxy', 1);
+  else if (config.trustProxy > 0) app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
   app.use(
     helmet({
@@ -26,8 +33,22 @@ export function createApp() {
     })
   );
 
-  app.use('/api', (_req, res, next) => {
+  app.use('/api', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (proxySecretHash) {
+      const secret = req.get(PROXY_SECRET_HEADER);
+      if (!secret || !timingSafeEqual(createHash('sha256').update(secret).digest(), proxySecretHash)) {
+        res.status(403).json({ error: 'Forbidden.' });
+        return;
+      }
+
+      // Use only the IP received from the authenticated Pages Function for rate limiting.
+      const clientIp = req.get(PROXY_CLIENT_IP_HEADER);
+      if (clientIp && isIP(clientIp)) req.headers['x-forwarded-for'] = clientIp;
+      else delete req.headers['x-forwarded-for'];
+      delete req.headers[PROXY_SECRET_HEADER];
+      delete req.headers[PROXY_CLIENT_IP_HEADER];
+    }
     next();
   });
   app.use(express.json({ limit: '3mb' }));

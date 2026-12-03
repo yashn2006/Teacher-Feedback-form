@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production tsx server.ts",
+    "start:api": "node --import tsx server.ts --api-only",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
