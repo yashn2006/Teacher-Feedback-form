@@ -52,17 +52,42 @@ create table if not exists assignments (
   subject_id     uuid not null references subjects (id) on delete cascade,
   teacher_id     uuid not null references teachers (id) on delete restrict,
   academic_year  text not null check (academic_year ~ '^\d{4}-\d{2}$'),
-  created_at     timestamptz not null default now(),
-  unique (subject_id, teacher_id, academic_year)
+  batch           text check (
+                    batch is null or (
+                      batch = upper(btrim(batch))
+                      and char_length(batch) between 1 and 10
+                    )
+                  ),
+  teaching_mode  text not null default 'Lecture + Practical'
+                  check (teaching_mode in ('Lecture', 'Practical', 'Lecture + Practical')),
+  created_at     timestamptz not null default now()
 );
+alter table assignments add column if not exists batch text check (
+  batch is null or (batch = upper(btrim(batch)) and char_length(batch) between 1 and 10)
+);
+alter table assignments add column if not exists teaching_mode text not null default 'Lecture + Practical'
+  check (teaching_mode in ('Lecture', 'Practical', 'Lecture + Practical'));
+alter table assignments drop constraint if exists assignments_subject_id_teacher_id_academic_year_key;
 create index if not exists assignments_subject_idx on assignments (subject_id);
+create unique index if not exists assignments_subject_teacher_year_batch_key
+  on assignments (subject_id, teacher_id, academic_year, coalesce(batch, ''));
 
 create table if not exists students (
   id                    uuid primary key default gen_random_uuid(),
-  roll_number           text not null unique check (roll_number = upper(roll_number)),
+  roll_number           text not null unique constraint students_roll_number_check check (
+    roll_number = upper(roll_number)
+    and char_length(roll_number) between 3 and 20
+    and roll_number ~ '^[A-Za-z0-9._/-]+$'
+  ),
   name                  text not null,
   class_id              uuid not null references classes (id) on delete restrict,
   semester              text not null,
+  batch                 text check (
+                          batch is null or (
+                            batch = upper(btrim(batch))
+                            and char_length(batch) between 1 and 10
+                          )
+                        ),
   attendance_percent    numeric(5, 2) not null check (attendance_percent between 0 and 100),
   attended_classes      integer not null default 0 check (attended_classes >= 0),
   total_classes         integer not null default 0 check (total_classes >= 0),
@@ -71,20 +96,49 @@ create table if not exists students (
   created_at            timestamptz not null default now(),
   updated_at            timestamptz not null default now()
 );
+alter table students add column if not exists batch text check (
+  batch is null or (batch = upper(btrim(batch)) and char_length(batch) between 1 and 10)
+);
 create index if not exists students_class_sem_idx on students (class_id, semester);
 
 create table if not exists admins (
   id             uuid primary key default gen_random_uuid(),
   email          text not null,
   name           text not null,
-  role           text not null check (role in ('admin', 'hod')),
+  role           text not null,
   course         text,
   designation    text not null default '',
   password_hash  text not null,
-  created_at     timestamptz not null default now(),
-  -- an HOD must belong to a course; an admin must not
-  check ((role = 'hod' and course is not null) or (role = 'admin' and course is null))
+  created_at     timestamptz not null default now()
 );
+-- Extend existing staff accounts without changing their passwords or requiring a reset.
+alter table public.admins
+  add column if not exists teacher_id uuid,
+  add column if not exists must_change_password boolean not null default false,
+  add column if not exists active boolean not null default true,
+  add column if not exists session_version integer not null default 0;
+
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.admins'::regclass and conname = 'admins_teacher_id_fkey') then
+    alter table public.admins add constraint admins_teacher_id_fkey
+      foreign key (teacher_id) references public.teachers (id) on delete restrict;
+  end if;
+
+  if not exists (select 1 from pg_constraint where conrelid = 'public.admins'::regclass and conname = 'admins_scope_check') then
+    -- Replace the two original checks together. Only HODs have a course; only teachers have a teacher ID.
+    alter table public.admins
+      drop constraint if exists admins_check,
+      drop constraint if exists admins_role_check,
+      add constraint admins_role_check check (role in ('admin', 'hod', 'teacher')),
+      add constraint admins_scope_check check (
+        (role = 'hod') = (course is not null)
+        and (role = 'teacher') = (teacher_id is not null)
+      );
+  end if;
+end
+$$;
+create unique index if not exists admins_teacher_id_key on public.admins (teacher_id);
 create unique index if not exists admins_email_key on admins (lower(email));
 
 -- One form per class + semester + academic year, shared by all its teachers.
@@ -103,6 +157,10 @@ create table if not exists forms (
   check (close_date >= open_date),
   unique (class_id, semester, academic_year)
 );
+
+-- Keep published questions locked even if a form without feedback returns to draft.
+alter table forms add column if not exists questions_published boolean not null default false;
+update forms set questions_published = true where status <> 'draft' and not questions_published;
 
 create table if not exists form_questions (
   id          uuid primary key default gen_random_uuid(),
@@ -130,8 +188,10 @@ create table if not exists responses (
   form_id        uuid not null references forms (id) on delete restrict,
   assignment_id  uuid not null references assignments (id) on delete restrict,
   comment        text check (comment is null or char_length(comment) <= 500),
+  comment_hidden boolean not null default false,
   submitted_on   date not null default ((now() at time zone 'Asia/Kolkata')::date)
 );
+alter table responses add column if not exists comment_hidden boolean not null default false;
 create index if not exists responses_form_idx on responses (form_id);
 create index if not exists responses_assignment_idx on responses (assignment_id);
 
@@ -142,6 +202,25 @@ create table if not exists response_ratings (
   primary key (response_id, question_id)
 );
 create index if not exists response_ratings_question_idx on response_ratings (question_id);
+
+-- One interpretation per teacher and period. The generation scope is kept with the draft.
+create table if not exists public.teacher_ai_reports (
+  id                uuid primary key default gen_random_uuid(),
+  teacher_id        uuid not null references public.teachers (id) on delete restrict,
+  academic_year     text not null,
+  semester          text,
+  scope_course      text,
+  content           jsonb not null,
+  status            text not null default 'draft' check (status in ('draft', 'released')),
+  include_comments  boolean not null default false,
+  data_hash         text not null,
+  created_by        uuid not null,
+  created_at        timestamptz not null default now(),
+  updated_at        timestamptz not null default now(),
+  released_at       timestamptz
+);
+create unique index if not exists teacher_ai_reports_teacher_period_key
+  on public.teacher_ai_reports (teacher_id, academic_year, coalesce(semester, ''));
 
 -- Lock every table away from the public Supabase API.
 alter table classes           enable row level security;
@@ -155,6 +234,7 @@ alter table form_questions    enable row level security;
 alter table submissions       enable row level security;
 alter table responses         enable row level security;
 alter table response_ratings  enable row level security;
+alter table public.teacher_ai_reports enable row level security;
 
 do $$
 begin

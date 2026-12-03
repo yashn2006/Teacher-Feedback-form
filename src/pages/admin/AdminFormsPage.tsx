@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -11,6 +11,7 @@ import { api } from '../../services/api';
 import { DEFAULT_QUESTIONS } from '../../data/mockDb';
 import {
   AcademicClass,
+  AI_QUESTION_LIMITS,
   EvaluationForm,
   EvaluationQuestion,
   FormStatus,
@@ -32,6 +33,21 @@ const SEMESTERS = [
   'Semester VI',
 ];
 
+const AI_PRESETS: Array<{ label: string; instructions: string; count?: number }> = [
+  {
+    label: 'Practical/lab focus',
+    instructions: 'Include two statements about practical or lab guidance, worded to apply to any teacher.',
+  },
+  { label: 'Simple language', instructions: 'Use short sentences and everyday words.' },
+  {
+    label: 'Shorter form (6 questions)',
+    instructions: 'Generate six concise statements covering a range of teaching practices.',
+    count: 6,
+  },
+  { label: 'Include punctuality', instructions: 'Include a statement about punctuality, such as starting class on time.' },
+];
+const REGENERATION_WARNING = 'Regenerating replaces the unsaved questions below';
+
 export function AdminFormsPage() {
   const [forms, setForms] = useState<EvaluationForm[]>([]);
   const [classes, setClasses] = useState<AcademicClass[]>([]);
@@ -46,19 +62,30 @@ export function AdminFormsPage() {
   const [semester, setSemester] = useState('Semester III');
   const [academicYear, setAcademicYear] = useState('2026-27');
   const [minAttendance, setMinAttendance] = useState(75);
-  const [openDate, setOpenDate] = useState('2026-11-14');
-  const [closeDate, setCloseDate] = useState('2026-11-30');
+  const [openDate, setOpenDate] = useState('');
+  const [closeDate, setCloseDate] = useState('');
   const [status, setStatus] = useState<FormStatus>('draft');
   const [questions, setQuestions] = useState<EvaluationQuestion[]>(DEFAULT_QUESTIONS);
 
   // AI generation & drag state
+  const [aiInstructions, setAiInstructions] = useState('');
+  const [aiCount, setAiCount] = useState('');
   const [generatingAI, setGeneratingAI] = useState(false);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const aiRequestId = useRef(0);
   const [builderError, setBuilderError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [srAnnouncement, setSrAnnouncement] = useState('');
+
+  const editingForm = forms.find((form) => form.id === editingFormId);
+  const questionsLocked = editingForm?.questionsLocked ?? (
+    !!editingForm && (editingForm.status !== 'draft' || editingForm.submittedCount > 0)
+  );
+  const builderQuestions = questionsLocked && editingForm ? editingForm.questions : questions;
+  const questionEditsDisabled = questionsLocked || generatingAI || saving;
 
   const loadForms = useCallback(async () => {
     setLoading(true);
@@ -79,6 +106,21 @@ export function AdminFormsPage() {
     loadForms();
   }, [loadForms]);
 
+  function resetAI() {
+    // A response from a closed builder must not replace questions in a different one.
+    aiRequestId.current += 1;
+    setAiInstructions('');
+    setAiCount('');
+    setGeneratingAI(false);
+    setAiMessage(null);
+    setAiError(null);
+  }
+
+  function closeBuilder() {
+    resetAI();
+    setShowBuilder(false);
+  }
+
   function openNewBuilder() {
     setEditingFormId(null);
     setTitle('');
@@ -86,11 +128,11 @@ export function AdminFormsPage() {
     setSemester('Semester III');
     setAcademicYear('2026-27');
     setMinAttendance(75);
-    setOpenDate('2026-11-14');
-    setCloseDate('2026-11-30');
+    setOpenDate('');
+    setCloseDate('');
     setStatus('draft');
     setQuestions(DEFAULT_QUESTIONS.map((q) => ({ ...q })));
-    setAiMessage(null);
+    resetAI();
     setBuilderError(null);
     setShowBuilder(true);
   }
@@ -106,15 +148,27 @@ export function AdminFormsPage() {
     setCloseDate(form.closeDate);
     setStatus(form.status);
     setQuestions(form.questions.map((q) => ({ ...q })));
-    setAiMessage(null);
+    resetAI();
     setBuilderError(null);
     setShowBuilder(true);
   }
 
-  async function handleGenerateWithAI() {
+  async function handleGenerateWithAI(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (questionEditsDisabled) return;
+
+    const original = editingForm?.questions ?? DEFAULT_QUESTIONS;
+    const hasUnsavedQuestions = questions.length !== original.length ||
+      questions.some((question, index) => {
+        const saved = original[index];
+        return question.id !== saved.id || question.text !== saved.text || question.category !== saved.category;
+      });
+    if (questions.length > 0 && hasUnsavedQuestions && !window.confirm(REGENERATION_WARNING)) return;
+
     const selectedClass = classes.find((c) => c.id === classId);
+    const requestId = ++aiRequestId.current;
     setGeneratingAI(true);
-    setBuilderError(null);
+    setAiError(null);
     setAiMessage(null);
     try {
       const result = await api.generateQuestionsWithAI({
@@ -122,18 +176,26 @@ export function AdminFormsPage() {
         course: selectedClass?.course ?? 'Undergraduate Course',
         semester,
         academicYear,
+        instructions: aiInstructions.trim() || undefined,
+        count: aiCount === '' ? undefined : Number(aiCount),
+        previousQuestions: questions
+          .map(({ text }) => text.trim())
+          .filter((text) => text.length > 0 && text.length <= AI_QUESTION_LIMITS.maxPreviousQuestionLength)
+          .slice(0, AI_QUESTION_LIMITS.maxPreviousQuestions),
       });
+      if (requestId !== aiRequestId.current) return;
       setQuestions(result.questions);
       setAiMessage(
         result.source !== 'mock'
           ? `Generated ${result.questions.length} tailored questions with AI.`
-          : `Generated ${result.questions.length} category-grouped questions.`
+          : `AI didn't return a new set. Loaded ${result.questions.length} questions from the built-in question bank. Custom instructions were not applied.`
       );
-      setSrAnnouncement(`Generated ${result.questions.length} evaluation questions.`);
     } catch (err) {
-      setBuilderError(err instanceof Error ? err.message : 'AI question generation failed.');
+      if (requestId === aiRequestId.current) {
+        setAiError(err instanceof Error ? err.message : 'AI question generation failed.');
+      }
     } finally {
-      setGeneratingAI(false);
+      if (requestId === aiRequestId.current) setGeneratingAI(false);
     }
   }
 
@@ -186,6 +248,7 @@ export function AdminFormsPage() {
 
   async function handleSaveForm(e: React.FormEvent) {
     e.preventDefault();
+    if (generatingAI || saving) return;
     setBuilderError(null);
     if (!classId) {
       setBuilderError('Select a class.');
@@ -195,7 +258,7 @@ export function AdminFormsPage() {
       setBuilderError('Close date must be on or after the open date.');
       return;
     }
-    if (questions.length === 0) {
+    if (builderQuestions.length === 0) {
       setBuilderError('Add at least one evaluation question.');
       return;
     }
@@ -212,9 +275,9 @@ export function AdminFormsPage() {
         openDate,
         closeDate,
         status,
-        questions,
+        questions: builderQuestions,
       });
-      setShowBuilder(false);
+      closeBuilder();
       await loadForms();
     } catch (err) {
       setBuilderError(err instanceof Error ? err.message : 'Unable to save form.');
@@ -234,7 +297,7 @@ export function AdminFormsPage() {
 
   // Group questions by category while preserving order
   const categoriesInUse = Array.from(
-    new Set([...QUESTION_CATEGORIES, ...questions.map((q) => q.category)])
+    new Set([...QUESTION_CATEGORIES, ...builderQuestions.map((q) => q.category)])
   );
 
   return (
@@ -256,6 +319,7 @@ export function AdminFormsPage() {
         <button
           type="button"
           onClick={openNewBuilder}
+          disabled={saving}
           className="min-h-[44px] px-4 py-2.5 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
@@ -275,7 +339,8 @@ export function AdminFormsPage() {
             </h2>
             <button
               type="button"
-              onClick={() => setShowBuilder(false)}
+              onClick={closeBuilder}
+              disabled={saving}
               className="min-h-[44px] px-3.5 border border-slate-300 text-sm text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Close
@@ -288,8 +353,8 @@ export function AdminFormsPage() {
             </div>
           )}
 
-          <form onSubmit={handleSaveForm} className="space-y-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="space-y-6">
+            <form id="evaluation-form" onSubmit={handleSaveForm} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div className="sm:col-span-2 lg:col-span-3">
                 <label htmlFor="form-title" className="block text-xs font-medium text-slate-700 mb-1">
                   Form Title (leave blank to auto-generate)
@@ -362,6 +427,7 @@ export function AdminFormsPage() {
                 <input
                   id="form-open-date"
                   type="date"
+                  required
                   value={openDate}
                   onChange={(e) => setOpenDate(e.target.value)}
                   className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm tabular-nums text-[#0F1B2D]"
@@ -375,6 +441,7 @@ export function AdminFormsPage() {
                 <input
                   id="form-close-date"
                   type="date"
+                  required
                   value={closeDate}
                   onChange={(e) => setCloseDate(e.target.value)}
                   className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm tabular-nums text-[#0F1B2D]"
@@ -396,43 +463,115 @@ export function AdminFormsPage() {
                   <option value="closed">Closed</option>
                 </select>
               </div>
-            </div>
+            </form>
 
             {/* AI Question Generator & Drag-to-Reorder Category List */}
             <div className="border-t border-slate-200 pt-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="font-heading text-base font-bold text-[#0F1B2D]">
-                    Evaluation Questions ({questions.length})
-                  </h3>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    Drag handles or use the arrow buttons to reorder questions. Questions are grouped by category.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={generatingAI}
-                  onClick={handleGenerateWithAI}
-                  className="min-h-[44px] px-4 py-2 bg-[#0F1B2D] hover:bg-[#1A2B45] disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <Sparkles className="w-4 h-4 text-[#7dd3dc]" aria-hidden="true" />
-                  <span>{generatingAI ? 'Generating questions...' : 'Generate questions with AI'}</span>
-                </button>
+              <div>
+                <h3 className="font-heading text-base font-bold text-[#0F1B2D]">
+                  Evaluation Questions ({builderQuestions.length})
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  {questionsLocked
+                    ? 'Questions are locked once the form has been opened or has feedback.'
+                    : 'Drag handles or use the arrow buttons to reorder questions. Questions are grouped by category.'}
+                </p>
               </div>
 
-              {aiMessage && (
-                <div
-                  role="status"
-                  className="p-3 border border-[#0B6E79] bg-[#E6F2F3] text-[#08545D] text-xs sm:text-sm font-medium"
-                >
-                  {aiMessage}
-                </div>
+              {!questionsLocked && (
+                <form onSubmit={handleGenerateWithAI} className="border border-slate-300 bg-[#EDF1F5] p-4 space-y-3">
+                  <fieldset disabled={generatingAI || saving} className="min-w-0 space-y-3">
+                    <legend className="sr-only">AI question settings</legend>
+                    <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
+                      <div>
+                        <label htmlFor="ai-instructions" className="block text-xs font-medium text-slate-700 mb-1">
+                          Tell the AI what you need (optional)
+                        </label>
+                        <textarea
+                          id="ai-instructions"
+                          rows={3}
+                          maxLength={AI_QUESTION_LIMITS.maxInstructionsLength}
+                          value={aiInstructions}
+                          onChange={(e) => setAiInstructions(e.target.value)}
+                          aria-describedby="ai-instructions-counter"
+                          placeholder="e.g. 10 questions, simple language, include 2 about lab guidance, focus on punctuality"
+                          className="w-full min-h-[44px] px-3 py-2 bg-white border border-slate-400 text-sm text-[#0F1B2D] resize-y"
+                        />
+                        <p id="ai-instructions-counter" className="text-right text-xs tabular-nums text-slate-600">
+                          {aiInstructions.length} / {AI_QUESTION_LIMITS.maxInstructionsLength} characters
+                        </p>
+                      </div>
+                      <div>
+                        <label htmlFor="ai-count" className="block text-xs font-medium text-slate-700 mb-1">
+                          Number of questions
+                        </label>
+                        <input
+                          id="ai-count"
+                          type="number"
+                          min={AI_QUESTION_LIMITS.minCount}
+                          max={AI_QUESTION_LIMITS.maxCount}
+                          step={1}
+                          placeholder={String(AI_QUESTION_LIMITS.defaultCount)}
+                          value={aiCount}
+                          onChange={(e) => setAiCount(e.target.value)}
+                          aria-describedby="ai-count-hint"
+                          className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm tabular-nums text-[#0F1B2D]"
+                        />
+                        <p id="ai-count-hint" className="mt-1 text-xs text-slate-600">
+                          {AI_QUESTION_LIMITS.minCount}–{AI_QUESTION_LIMITS.maxCount}. Leave blank to use the prompt’s count or default to {AI_QUESTION_LIMITS.defaultCount}.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {AI_PRESETS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setAiInstructions(preset.instructions);
+                            if (preset.count !== undefined) setAiCount(String(preset.count));
+                          }}
+                          className="min-h-[44px] px-3 border border-slate-400 bg-white hover:bg-[#E6F2F3] text-xs font-medium text-[#0F1B2D] cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {questions.length > 0 && (
+                      <p id="ai-regeneration-warning" className="text-xs font-medium text-amber-900">
+                        {REGENERATION_WARNING}
+                      </p>
+                    )}
+                    <button
+                      type="submit"
+                      aria-describedby={questions.length > 0 ? 'ai-regeneration-warning' : undefined}
+                      className="min-h-[44px] px-4 py-2 bg-[#0F1B2D] hover:bg-[#1A2B45] disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 text-[#7dd3dc]" aria-hidden="true" />
+                      <span>{generatingAI ? 'Generating questions...' : 'Generate questions with AI'}</span>
+                    </button>
+                  </fieldset>
+
+                  {aiError && (
+                    <div role="alert" className="p-3 border border-red-700 bg-red-50 text-red-900 text-sm">
+                      {aiError}
+                    </div>
+                  )}
+                  <div
+                    role="status"
+                    className={aiMessage ? 'p-3 border border-[#0B6E79] bg-[#E6F2F3] text-[#08545D] text-sm' : 'sr-only'}
+                  >
+                    {generatingAI ? 'Generating questions...' : aiMessage}
+                  </div>
+                </form>
               )}
 
-              <div className="space-y-5">
+              <fieldset disabled={questionEditsDisabled} className="min-w-0 space-y-5">
+                <legend className="sr-only">Evaluation question list</legend>
                 {categoriesInUse.map((cat) => {
-                  const catQuestions = questions.filter((q) => q.category === cat);
+                  const catQuestions = builderQuestions.filter((q) => q.category === cat);
                   return (
                     <div key={cat} className="border border-slate-300 bg-[#EDF1F5]">
                       <div className="px-4 py-2.5 bg-slate-200/70 border-b border-slate-300 flex items-center justify-between gap-3">
@@ -456,19 +595,21 @@ export function AdminFormsPage() {
                       ) : (
                         <ul className="divide-y divide-slate-200 bg-white">
                           {catQuestions.map((q) => {
-                            const globalIdx = questions.findIndex((item) => item.id === q.id);
+                            const globalIdx = builderQuestions.findIndex((item) => item.id === q.id);
                             const isDragTarget = dragOverId === q.id && draggedId !== q.id;
                             return (
                               <li
                                 key={q.id}
-                                draggable
+                                draggable={!questionEditsDisabled}
                                 onDragStart={() => setDraggedId(q.id)}
                                 onDragOver={(e) => {
+                                  if (questionEditsDisabled || !draggedId) return;
                                   e.preventDefault();
                                   setDragOverId(q.id);
                                 }}
                                 onDragLeave={() => setDragOverId(null)}
                                 onDrop={(e) => {
+                                  if (questionEditsDisabled) return;
                                   e.preventDefault();
                                   if (draggedId) reorderByIds(draggedId, q.id);
                                   setDraggedId(null);
@@ -491,6 +632,7 @@ export function AdminFormsPage() {
                                     <GripVertical className="w-4 h-4" />
                                   </span>
                                   <input
+                                    form="evaluation-form"
                                     type="text"
                                     aria-label={`Question ${globalIdx + 1} text`}
                                     value={q.text}
@@ -523,7 +665,7 @@ export function AdminFormsPage() {
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={globalIdx === questions.length - 1}
+                                    disabled={globalIdx === builderQuestions.length - 1}
                                     onClick={() => moveQuestionStep(q.id, 1)}
                                     aria-label="Move question down"
                                     className="min-w-[44px] min-h-[44px] border border-slate-300 hover:bg-slate-50 disabled:opacity-35 flex items-center justify-center cursor-pointer"
@@ -547,26 +689,28 @@ export function AdminFormsPage() {
                     </div>
                   );
                 })}
-              </div>
+              </fieldset>
             </div>
 
             <div className="pt-4 border-t border-slate-200 flex flex-wrap justify-end gap-3">
               <button
                 type="button"
-                onClick={() => setShowBuilder(false)}
+                onClick={closeBuilder}
+                disabled={saving}
                 className="min-h-[44px] px-4 py-2 border border-slate-400 bg-white text-sm font-medium text-[#0F1B2D] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                form="evaluation-form"
+                disabled={saving || generatingAI}
                 className="min-h-[44px] px-6 py-2.5 bg-[#0B6E79] hover:bg-[#08545D] disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
               >
                 {saving ? 'Saving form...' : editingFormId ? 'Update Form' : 'Save Evaluation Form'}
               </button>
             </div>
-          </form>
+          </div>
         </section>
       )}
 
@@ -600,7 +744,7 @@ export function AdminFormsPage() {
                       <h2 className="font-heading text-lg font-bold text-[#0F1B2D]">
                         {form.title}
                       </h2>
-                      <FeedbackStateBadge state={form.status} />
+                      <FeedbackStateBadge state={form.availability} />
                     </div>
                     <p className="text-sm text-slate-600 mt-1">
                       {form.className} · {form.semester} · Min Attendance:{' '}
@@ -610,12 +754,18 @@ export function AdminFormsPage() {
                       </span>{' '}
                       · {form.questions.length} questions
                     </p>
+                    {form.availability === 'expired' && (
+                      <p className="text-sm text-slate-600 mt-1">
+                        The evaluation window ended. Edit the dates to accept feedback again.
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => openEditBuilder(form)}
+                      disabled={saving}
                       className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-xs sm:text-sm font-medium text-[#0F1B2D] cursor-pointer"
                     >
                       Edit Form

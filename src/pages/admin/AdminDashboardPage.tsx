@@ -86,7 +86,7 @@ export function AdminDashboardPage() {
               <p className="font-heading text-3xl font-bold text-[#0F1B2D] tabular-nums mt-2">
                 {overview.totalStudents}
               </p>
-              <p className="text-xs text-slate-500 mt-1">Sample student accounts loaded</p>
+              <p className="text-xs text-slate-500 mt-1">Students imported</p>
             </div>
           </div>
 
@@ -121,7 +121,7 @@ export function AdminDashboardPage() {
                         <h3 className="font-heading text-base font-semibold text-[#0F1B2D]">
                           {form.title}
                         </h3>
-                        <FeedbackStateBadge state={form.status} />
+                        <FeedbackStateBadge state={form.availability} />
                       </div>
                       <p className="text-xs sm:text-sm text-slate-600 mt-1">
                         {form.className} · {form.semester} · Min attendance {form.minAttendance}% · Window{' '}

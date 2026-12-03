@@ -7,6 +7,9 @@ const REF_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const refId = () =>
   `SIES-EV-26-${Array.from({ length: 10 }, () => REF_ALPHABET[randomInt(REF_ALPHABET.length)]).join('')}`;
 
+/** Demo-only password for the seeded students. Students imported later get unique random passwords. */
+const DEMO_STUDENT_PASSWORD = 'Password@123';
+
 export interface SeedResult {
   classes: number;
   teachers: number;
@@ -109,7 +112,7 @@ export async function seedDemoData(options: { reset: boolean }): Promise<SeedRes
           x.attendedClasses,
           x.totalClasses,
           x.mustChangePassword,
-          await hashOnce(x.password),
+          await hashOnce(DEMO_STUDENT_PASSWORD),
         ]
       );
       studentId.set(x.id, r.rows[0].id);

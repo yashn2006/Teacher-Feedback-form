@@ -1,10 +1,16 @@
+import type { RatingBand } from '../shared/ratingBand';
+
 export type ClassLevel = 'FY' | 'SY' | 'TY' | 'PG-I' | 'PG-II';
 
 export type FormStatus = 'draft' | 'open' | 'closed';
+export type FormAvailability = FormStatus | 'scheduled' | 'expired';
 
 export type FeedbackState = 'open' | 'not_eligible' | 'submitted' | 'closed' | 'none';
 
-export type AdminRole = 'admin' | 'hod';
+export type AdminRole = 'admin' | 'hod' | 'teacher';
+
+export const TEACHING_MODES = ['Lecture', 'Practical', 'Lecture + Practical'] as const;
+export type TeachingMode = (typeof TEACHING_MODES)[number];
 
 export interface AcademicClass {
   id: string;
@@ -34,6 +40,10 @@ export interface Teacher {
   active: boolean;
 }
 
+export interface TeacherWithLogin extends Teacher {
+  login: { email: string; active: boolean } | null;
+}
+
 export interface TeachingAssignment {
   id: string;
   classId: string;
@@ -41,6 +51,8 @@ export interface TeachingAssignment {
   subjectId: string;
   teacherId: string;
   academicYear: string;
+  batch: string | null;
+  teachingMode: TeachingMode;
 }
 
 export interface StudentRecord {
@@ -52,6 +64,7 @@ export interface StudentRecord {
   course: string;
   level: ClassLevel;
   semester: string;
+  batch: string | null;
   attendancePercent: number;
   attendedClasses: number;
   totalClasses: number;
@@ -68,6 +81,25 @@ export interface EvaluationQuestion {
   order: number;
 }
 
+export const AI_QUESTION_LIMITS = {
+  minCount: 5,
+  maxCount: 15,
+  defaultCount: 8,
+  maxInstructionsLength: 500,
+  maxPreviousQuestions: 30,
+  maxPreviousQuestionLength: 255,
+} as const;
+
+export interface GenerateQuestionsRequest {
+  className?: string;
+  semester?: string;
+  course?: string;
+  academicYear?: string;
+  instructions?: string;
+  count?: number;
+  previousQuestions?: string[];
+}
+
 export interface EvaluationForm {
   id: string;
   title: string;
@@ -81,6 +113,8 @@ export interface EvaluationForm {
   openDate: string;
   closeDate: string;
   status: FormStatus;
+  availability: FormAvailability;
+  questionsLocked?: boolean;
   questions: EvaluationQuestion[];
   eligibleCount: number;
   submittedCount: number;
@@ -96,6 +130,8 @@ export interface SubjectTeacherPair {
   teacherName: string;
   teacherDesignation: string;
   teacherDepartment: string;
+  batch: string | null;
+  teachingMode: TeachingMode;
 }
 
 export interface StudentDashboardPayload {
@@ -148,9 +184,14 @@ export interface AdminUser {
   email: string;
   name: string;
   role: AdminRole;
-  course?: string; // Mandatory for HOD; undefined for admin
+  course?: string; // Set only for HODs.
   designation: string;
   password: string;
+}
+
+export interface StaffSession extends Omit<AdminUser, 'password'> {
+  teacherId?: string;
+  mustChangePassword: boolean;
 }
 
 export interface AnalysisFilters {
@@ -160,21 +201,132 @@ export interface AnalysisFilters {
   course: string;
 }
 
+export type TeacherAnalysisFilters = Pick<AnalysisFilters, 'academicYear' | 'semester'>;
+
+interface FeedbackReportScope extends TeacherAnalysisFilters {
+  /** The server-applied course filter; null means all courses. */
+  course: string | null;
+}
+
+export interface TeacherAnalysisListItem {
+  id: string;
+  name: string;
+  department: string;
+  overallAverage: number | null;
+  band: RatingBand | null;
+  responseCount: number;
+  hiddenRowCount: number;
+}
+
+interface TeacherReportRowDetails {
+  /** Included in admin and HOD reports. */
+  assignmentId?: string;
+  classId: string;
+  className: string;
+  level: ClassLevel;
+  course: string;
+  subjectCode: string;
+  subjectName: string;
+  academicYear: string;
+  semester: string;
+  batch: string | null;
+  teachingMode: TeachingMode;
+}
+
+export type TeacherReportRow = TeacherReportRowDetails & (
+  | { hidden: true }
+  | {
+      hidden: false;
+      average: number | null;
+      responseCount: number;
+      eligibleCount: number | null;
+      responseRate: number | null;
+    }
+);
+
+export interface TeacherReportQuestion {
+  text: string;
+  category: string;
+  average: number;
+  responseCount: number;
+  classes: Array<{ classId: string; className: string }>;
+}
+
+export interface AnalysisComment {
+  text: string;
+  /** Only administrators receive the anonymous response ID for moderation. */
+  id?: string;
+}
+
+export interface RatingDistributionItem {
+  rating: number;
+  label: string;
+  /** Ratings in buckets below the privacy threshold are suppressed. */
+  count: number | null;
+  percent: number | null;
+}
+
+export interface TeacherReportPayload extends Omit<TeacherAnalysisListItem, 'responseCount'> {
+  scope: FeedbackReportScope;
+  responseCount: number | null;
+  rows: TeacherReportRow[];
+  categories: Array<{ category: string; average: number }>;
+  questions: TeacherReportQuestion[];
+  strengths: TeacherReportQuestion[];
+  improvements: TeacherReportQuestion[];
+  benchmarks: { class: number | null; course: number | null; college: number | null };
+  distribution: RatingDistributionItem[];
+  trend: Array<{ academicYear: string; semester: string; average: number }>;
+  comments: AnalysisComment[];
+  /** Available periods from a teacher's own report history. */
+  filterOptions?: { academicYears: string[]; semesters: string[] };
+}
+
+export interface TeacherAiReportContent {
+  summary: string;
+  strengths: Array<{ point: string; evidence: string }>;
+  improvements: Array<{ point: string; evidence: string; suggestedAction: string }>;
+  trendNote: string;
+  benchmarkNote: string;
+  caveats: string;
+}
+
+export interface TeacherAiReport {
+  id: string;
+  teacherId: string;
+  academicYear: string;
+  semester: string | null;
+  scopeCourse: string | null;
+  content: TeacherAiReportContent;
+  status: 'draft' | 'released';
+  releasedAt: string | null;
+}
+
+export interface StaffTeacherAiReport extends TeacherAiReport {
+  includeComments: boolean;
+  dataHash: string;
+  dataChanged: boolean;
+  updatedAt: string;
+}
+
 export interface TeacherAnalysisItem {
+  assignmentId: string;
   teacherId: string;
   teacherName: string;
   department: string;
   subjectCode: string;
   subjectName: string;
+  teachingMode: TeachingMode;
   className: string;
   level: ClassLevel;
   course: string;
+  academicYear: string;
   semester: string;
+  batch: string | null;
   responseCount: number;
   averageScore: number;
   categoryAverages: Record<string, number>;
-  distribution: [number, number, number, number, number];
-  comments: Array<{ submittedAt: string; text: string }>;
+  distribution: Array<number | null>;
 }
 
 /** Notebook view: one teacher, the average in each class they teach, then one overall average. */
@@ -195,32 +347,30 @@ export interface TeacherSummaryItem {
 }
 
 export interface AnalysisReportPayload {
+  scope: FeedbackReportScope & { level: string };
   teacherSummaries?: TeacherSummaryItem[];
   summary: {
-    totalResponses: number;
-    totalEligible: number;
-    responseRate: number;
-    overallAverage: number;
+    totalResponses: number | null;
+    totalEligible: number | null;
+    responseRate: number | null;
+    overallAverage: number | null;
     visibleTeachersCount: number;
     hiddenTeachersCount: number;
   };
   teacherRankings: TeacherAnalysisItem[];
-  hiddenTeachersNotice: Array<{
-    teacherName: string;
-    subjectName: string;
-    responseCount: number;
-  }>;
+  teacherComments: Record<string, AnalysisComment[]>;
   categoryAverages: Array<{ category: string; average: number }>;
-  ratingDistribution: Array<{ rating: number; label: string; count: number; percent: number }>;
+  ratingDistribution: RatingDistributionItem[];
   classResponseRates: Array<{
     classId: string;
     className: string;
     level: ClassLevel;
     course: string;
+    academicYear: string;
     semester: string;
-    eligible: number;
+    eligible: number | null;
     submitted: number;
-    rate: number;
+    rate: number | null;
   }>;
 }
 
@@ -230,6 +380,7 @@ export interface StudentImportRow {
   name: string;
   className: string;
   semester: string;
+  batch: string | null;
   attendancePercent: number;
   attendedClasses?: number;
   totalClasses?: number;

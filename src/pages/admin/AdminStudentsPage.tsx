@@ -3,15 +3,23 @@ import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Download,
   FileSpreadsheet,
+  KeyRound,
   Search,
   Upload,
   X,
 } from 'lucide-react';
-import { api } from '../../services/api';
+import { api, ImportedStudentCredential } from '../../services/api';
 import { AcademicClass, StudentImportRow, StudentRecord } from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
+import {
+  ROLL_NUMBER_ERROR_MESSAGE,
+  ROLL_NUMBER_MAX_LENGTH,
+  ROLL_NUMBER_MIN_LENGTH,
+  ROLL_NUMBER_PATTERN,
+} from '../../../shared/rollNumber';
 
 export function AdminStudentsPage() {
   const [students, setStudents] = useState<Array<Omit<StudentRecord, 'password'>>>([]);
@@ -21,6 +29,7 @@ export function AdminStudentsPage() {
 
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('ALL');
+  const [batchFilter, setBatchFilter] = useState('ALL');
 
   // Excel upload preview & error report state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -29,6 +38,18 @@ export function AdminStudentsPage() {
   const [parseError, setParseError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<
+    Array<{ rowNumber: number; rollNumber: string; message: string }>
+  >([]);
+  const [credentials, setCredentials] = useState<ImportedStudentCredential[]>([]);
+  const [resetCredential, setResetCredential] = useState<{
+    rollNumber: string;
+    name: string;
+    tempPassword: string;
+  } | null>(null);
+  const [resettingId, setResettingId] = useState<string | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
   const loadStudents = useCallback(async () => {
     setLoading(true);
@@ -52,16 +73,24 @@ export function AdminStudentsPage() {
     const q = search.trim().toLowerCase();
     return students.filter((s) => {
       if (classFilter !== 'ALL' && s.classId !== classFilter) return false;
+      if (batchFilter === 'NONE' && s.batch !== null) return false;
+      if (batchFilter !== 'ALL' && batchFilter !== 'NONE' && s.batch !== batchFilter) return false;
       if (q) {
         return (
           s.name.toLowerCase().includes(q) ||
           s.rollNumber.toLowerCase().includes(q) ||
-          s.className.toLowerCase().includes(q)
+          s.className.toLowerCase().includes(q) ||
+          s.batch?.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [students, search, classFilter]);
+  }, [students, search, classFilter, batchFilter]);
+
+  const batches = useMemo(
+    () => [...new Set(students.flatMap((student) => (student.batch ? [student.batch] : [])))].sort(),
+    [students]
+  );
 
   function validateRawRows(rawRows: Array<Record<string, unknown>>): StudentImportRow[] {
     const classNames = new Set(classes.map((c) => c.name.toLowerCase()));
@@ -77,6 +106,7 @@ export function AdminStudentsPage() {
       const name = String(raw.name ?? raw['Student Name'] ?? raw.Name ?? '').trim();
       const className = String(raw.className ?? raw['Class Name'] ?? raw.Class ?? '').trim();
       const semester = String(raw.semester ?? raw.Semester ?? '').trim();
+      const batchValue = String(raw.batch ?? raw.Batch ?? '').trim().toUpperCase();
       const rawAtt = raw.attendancePercent ?? raw['Attendance %'] ?? raw.Attendance ?? raw.attendance;
       const attendancePercent = Number(rawAtt);
 
@@ -84,6 +114,12 @@ export function AdminStudentsPage() {
 
       if (!rollNumber) {
         rowErrors.push('Missing roll number');
+      } else if (rollNumber.length < ROLL_NUMBER_MIN_LENGTH) {
+        rowErrors.push('Roll number is too short.');
+      } else if (rollNumber.length > ROLL_NUMBER_MAX_LENGTH) {
+        rowErrors.push('Roll number is too long.');
+      } else if (!ROLL_NUMBER_PATTERN.test(rollNumber)) {
+        rowErrors.push(ROLL_NUMBER_ERROR_MESSAGE);
       } else if (seenRolls.has(rollNumber)) {
         rowErrors.push(`Duplicate roll number (${rollNumber}) in spreadsheet`);
       } else {
@@ -100,6 +136,7 @@ export function AdminStudentsPage() {
       if (!semester || !semester.toLowerCase().startsWith('semester')) {
         rowErrors.push('Invalid semester (expected e.g. "Semester III")');
       }
+      if (batchValue.length > 10) rowErrors.push('Batch can be at most 10 characters.');
 
       if (rawAtt === undefined || rawAtt === '' || Number.isNaN(attendancePercent)) {
         rowErrors.push('Attendance % must be numeric');
@@ -113,6 +150,7 @@ export function AdminStudentsPage() {
         name: name || '—',
         className: className || '—',
         semester: semester || '—',
+        batch: batchValue || null,
         attendancePercent: Number.isNaN(attendancePercent) ? 0 : Math.round(attendancePercent * 10) / 10,
         valid: rowErrors.length === 0,
         errors: rowErrors,
@@ -125,6 +163,7 @@ export function AdminStudentsPage() {
     if (!file) return;
     setParseError(null);
     setImportNotice(null);
+    setImportWarnings([]);
     setUploadFilename(file.name);
 
     try {
@@ -152,10 +191,11 @@ export function AdminStudentsPage() {
   function handleDownloadTemplate() {
     const sampleRows = [
       {
-        rollNumber: '24CS010',
+        rollNumber: 'T.24.68',
         name: 'Ishaan Kulkarni',
         className: 'SY B.Sc. Computer Science',
         semester: 'Semester III',
+        batch: 'B1',
         attendancePercent: 88,
       },
       {
@@ -163,6 +203,7 @@ export function AdminStudentsPage() {
         name: 'Mehek Sharma',
         className: 'SY B.Sc. Computer Science',
         semester: 'Semester III',
+        batch: 'B2',
         attendancePercent: 71,
       },
     ];
@@ -172,51 +213,14 @@ export function AdminStudentsPage() {
     XLSX.writeFile(wb, 'SIES_Student_Attendance_Template.xlsx');
   }
 
-  function handleSimulateSampleUpload() {
-    setParseError(null);
-    setImportNotice(null);
-    setUploadFilename('SY_CS_Attendance_Sample.xlsx');
-    const simulatedRaw = [
-      {
-        rollNumber: '24CS015',
-        name: 'Devika Nair',
-        className: 'SY B.Sc. Computer Science',
-        semester: 'Semester III',
-        attendancePercent: 92,
-      },
-      {
-        rollNumber: '24CS016',
-        name: 'Raghav Menon',
-        className: 'SY B.Sc. Computer Science',
-        semester: 'Semester III',
-        attendancePercent: 69,
-      },
-      {
-        rollNumber: '24CS017',
-        name: 'Zoya Khan',
-        className: 'Unknown Class Name',
-        semester: 'Semester III',
-        attendancePercent: 112,
-      },
-      {
-        rollNumber: '24CS015',
-        name: 'Duplicate Entry',
-        className: 'SY B.Sc. Computer Science',
-        semester: 'Sem 3',
-        attendancePercent: 80,
-      },
-    ];
-    setPreviewRows(validateRawRows(simulatedRaw));
-  }
-
   function handleDownloadErrorReport() {
     if (!previewRows) return;
     const bad = previewRows.filter((r) => !r.valid);
-    const header = 'Row,Roll Number,Name,Class,Semester,Attendance %,Errors\n';
+    const header = 'Row,Roll Number,Name,Class,Semester,Batch,Attendance %,Errors\n';
     const body = bad
       .map(
         (r) =>
-          `${r.rowNumber},"${r.rollNumber}","${r.name}","${r.className}","${r.semester}",${r.attendancePercent},"${r.errors.join('; ')}"`
+          `${r.rowNumber},"${r.rollNumber}","${r.name}","${r.className}","${r.semester}","${r.batch ?? ''}",${r.attendancePercent},"${r.errors.join('; ')}"`
       )
       .join('\n');
     const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
@@ -228,6 +232,55 @@ export function AdminStudentsPage() {
     URL.revokeObjectURL(url);
   }
 
+  function handleDownloadLoginSheet() {
+    if (credentials.length === 0) return;
+    const rows = [...credentials]
+      .sort((a, b) => a.className.localeCompare(b.className) || a.rollNumber.localeCompare(b.rollNumber))
+      .map((credential) => ({
+        Name: credential.name,
+        'Roll No': credential.rollNumber,
+        Class: credential.className,
+        Semester: credential.semester,
+        Batch: credential.batch ?? '',
+        Username: credential.rollNumber,
+        'Temporary Password': credential.tempPassword,
+        'Attendance %': credential.attendancePercent,
+        Eligible:
+          credential.minAttendance === null
+            ? 'No form yet'
+            : credential.attendancePercent >= credential.minAttendance
+              ? 'Yes'
+              : 'No',
+      }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Student Logins');
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    XLSX.writeFile(wb, `login-sheet-${date}.xlsx`);
+  }
+
+  async function handleResetPassword(student: Omit<StudentRecord, 'password'>) {
+    setResetError(null);
+    setResettingId(student.id);
+    try {
+      const result = await api.resetStudentPassword(student.id);
+      setCopied(false);
+      setResetCredential(result);
+      await loadStudents();
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Unable to reset the student password.');
+    } finally {
+      setResettingId(null);
+    }
+  }
+
+  async function handleCopyPassword() {
+    if (!resetCredential) return;
+    await navigator.clipboard.writeText(resetCredential.tempPassword);
+    setCopied(true);
+  }
+
   async function handleConfirmImport() {
     if (!previewRows) return;
     const validCount = previewRows.filter((r) => r.valid).length;
@@ -235,11 +288,18 @@ export function AdminStudentsPage() {
 
     setImporting(true);
     try {
-      const res = await api.importStudentsAttendance(previewRows);
+      const { credentials: newCredentials, importedCount, updatedCount, skipped, warnings } =
+        await api.importStudentsAttendance(previewRows);
+      // An update-only import should leave any unsaved login sheet available.
+      if (newCredentials.length > 0) {
+        setCredentials(newCredentials);
+      }
+      setImportWarnings(warnings);
       setImportNotice(
-        `Import complete: ${res.importedCount} new student(s) added and ${res.updatedCount} existing record(s) updated.` +
-          (res.skipped.length > 0
-            ? ` ${res.skipped.length} row(s) were skipped (row ${res.skipped[0].rowNumber}: ${res.skipped[0].errors[0]}).`
+        `Import complete: ${importedCount} new student${importedCount === 1 ? '' : 's'} added ` +
+          `and ${updatedCount} existing record${updatedCount === 1 ? '' : 's'} updated.` +
+          (skipped.length > 0
+            ? ` ${skipped.length} row(s) were skipped (row ${skipped[0].rowNumber}: ${skipped[0].errors[0]}).`
             : '')
       );
       setPreviewRows(null);
@@ -278,7 +338,8 @@ export function AdminStudentsPage() {
               Required columns: <span className="font-mono">rollNumber</span>,{' '}
               <span className="font-mono">name</span>, <span className="font-mono">className</span>,{' '}
               <span className="font-mono">semester</span>,{' '}
-              <span className="font-mono">attendancePercent</span>
+              <span className="font-mono">attendancePercent</span>. Optional:{' '}
+              <span className="font-mono">batch</span>
             </p>
           </div>
 
@@ -290,14 +351,6 @@ export function AdminStudentsPage() {
             >
               <Download className="w-4 h-4" aria-hidden="true" />
               <span>Template .xlsx</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSimulateSampleUpload}
-              className="min-h-[44px] px-3.5 py-2 border border-[#0B6E79] bg-[#E6F2F3] hover:bg-[#d7eaec] text-sm font-medium text-[#08545D] cursor-pointer"
-            >
-              Test Sample Preview &amp; Errors
             </button>
 
             <label className="min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer">
@@ -327,6 +380,48 @@ export function AdminStudentsPage() {
           >
             <CheckCircle2 className="w-5 h-5 text-emerald-800 shrink-0" aria-hidden="true" />
             <span>{importNotice}</span>
+          </div>
+        )}
+
+        {importWarnings.length > 0 && (
+          <div role="status" className="p-4 border border-amber-700 bg-amber-50 text-amber-950 text-sm">
+            <p className="font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
+              Batch warnings ({importWarnings.length})
+            </p>
+            <ul className="mt-2 space-y-1 font-mono text-xs">
+              {importWarnings.map((warning) => (
+                <li key={`${warning.rowNumber}-${warning.rollNumber}`}>
+                  Row {warning.rowNumber} ({warning.rollNumber}): {warning.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {credentials.length > 0 && (
+          <div className="p-4 border border-amber-600 bg-amber-50 text-amber-950 space-y-3">
+            <p className="text-sm font-semibold">
+              {credentials.length} new student account{credentials.length === 1 ? '' : 's'} created. Download the
+              login sheet now. Passwords are shown only once.
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="button"
+                onClick={handleDownloadLoginSheet}
+                className="min-h-[44px] px-4 py-2 bg-[#0F1B2D] hover:bg-[#1A2B45] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>Download login sheet (Excel)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCredentials([])}
+                className="min-h-[44px] px-4 py-2 border border-amber-700 bg-white hover:bg-amber-100 text-sm font-medium cursor-pointer"
+              >
+                I have saved it
+              </button>
+            </div>
           </div>
         )}
 
@@ -396,6 +491,7 @@ export function AdminStudentsPage() {
                     <th className="py-2.5 px-3 font-semibold">Student Name</th>
                     <th className="py-2.5 px-3 font-semibold">Class</th>
                     <th className="py-2.5 px-3 font-semibold">Semester</th>
+                    <th className="py-2.5 px-3 font-semibold">Batch</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Attendance %</th>
                     <th className="py-2.5 px-3 font-semibold">Validation</th>
                   </tr>
@@ -408,6 +504,7 @@ export function AdminStudentsPage() {
                       <td className="py-2.5 px-3">{row.name}</td>
                       <td className="py-2.5 px-3 text-slate-700">{row.className}</td>
                       <td className="py-2.5 px-3 text-slate-700">{row.semester}</td>
+                      <td className="py-2.5 px-3 font-mono text-xs text-slate-700">{row.batch ?? '—'}</td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-medium">
                         {row.attendancePercent}%
                       </td>
@@ -469,10 +566,30 @@ export function AdminStudentsPage() {
             </option>
           ))}
         </select>
+        <select
+          aria-label="Filter students by batch"
+          value={batchFilter}
+          onChange={(e) => setBatchFilter(e.target.value)}
+          className="min-h-[44px] px-3.5 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
+        >
+          <option value="ALL">All Batches</option>
+          <option value="NONE">No Batch</option>
+          {batches.map((batch) => (
+            <option key={batch} value={batch}>
+              {batch}
+            </option>
+          ))}
+        </select>
       </div>
 
       {loading && <LoadingState label="Loading student attendance roster..." rows={5} />}
       {!loading && error && <ErrorState message={error} onRetry={loadStudents} />}
+
+      {resetError && (
+        <div role="alert" className="p-4 border border-red-700 bg-red-50 text-red-900 text-sm">
+          {resetError}
+        </div>
+      )}
 
       {!loading && !error && filteredStudents.length === 0 && (
         <EmptyState
@@ -482,6 +599,7 @@ export function AdminStudentsPage() {
           onAction={() => {
             setSearch('');
             setClassFilter('ALL');
+            setBatchFilter('ALL');
           }}
         />
       )}
@@ -494,6 +612,7 @@ export function AdminStudentsPage() {
                 <th className="py-3 px-4 font-semibold">Roll No</th>
                 <th className="py-3 px-4 font-semibold">Student Name</th>
                 <th className="py-3 px-4 font-semibold">Class &amp; Semester</th>
+                <th className="py-3 px-4 font-semibold">Batch</th>
                 <th className="py-3 px-4 font-semibold text-right">Attendance</th>
                 <th className="py-3 px-4 font-semibold">Eligibility (75%)</th>
                 <th className="py-3 px-4 font-semibold">Account</th>
@@ -513,6 +632,9 @@ export function AdminStudentsPage() {
                       <span className="text-slate-400 mx-1.5">·</span>
                       <span className="text-xs text-slate-500">{stu.semester}</span>
                     </td>
+                    <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-700">
+                      {stu.batch ?? '—'}
+                    </td>
                     <td className="py-3 px-4 text-right tabular-nums font-semibold text-[#0F1B2D]">
                       {stu.attendancePercent}%
                     </td>
@@ -528,13 +650,75 @@ export function AdminStudentsPage() {
                       </span>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600">
-                      {stu.mustChangePassword ? 'First login pending' : 'Active'}
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span>{stu.mustChangePassword ? 'First login pending' : 'Active'}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleResetPassword(stu)}
+                          disabled={resettingId === stu.id}
+                          className="min-h-[36px] px-3 py-1.5 border border-slate-400 bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#0F1B2D] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{resettingId === stu.id ? 'Resetting...' : 'Reset password'}</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {resetCredential && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 p-4 flex items-center justify-center">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reset-password-title"
+            className="w-full max-w-md bg-white border border-slate-300 shadow-xl p-5 sm:p-6 space-y-4"
+          >
+            <div>
+              <h2 id="reset-password-title" className="font-heading text-xl font-bold text-[#0F1B2D]">
+                Temporary password created
+              </h2>
+              <p className="text-sm text-slate-600 mt-1">
+                {resetCredential.name} ({resetCredential.rollNumber})
+              </p>
+            </div>
+            <p className="text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-600 p-3">
+              This password is shown only once. Copy and share it securely now.
+            </p>
+            <div className="flex gap-2">
+              <input
+                readOnly
+                aria-label="Temporary password"
+                value={resetCredential.tempPassword}
+                className="min-h-[44px] flex-1 px-3 border border-slate-400 font-mono text-base tracking-wide"
+              />
+              <button
+                type="button"
+                onClick={handleCopyPassword}
+                className="min-h-[44px] px-4 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Copy className="w-4 h-4" aria-hidden="true" />
+                <span>{copied ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setResetCredential(null);
+                  setCopied(false);
+                }}
+                className="min-h-[44px] px-4 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

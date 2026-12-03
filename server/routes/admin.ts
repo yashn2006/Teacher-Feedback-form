@@ -1,10 +1,17 @@
 import { Router } from 'express';
+import { randomInt } from 'node:crypto';
 import { z } from 'zod';
-import { config } from '../config';
 import { hashPassword, requireAdmin } from '../auth';
 import { db } from '../db';
 import { asyncHandler, HttpError, idParam, UUID_RE } from '../errors';
 import { expectedAssignments, loadForms, loadStudents, round1, type Queryable } from '../queries';
+import {
+  normalizeRollNumber,
+  ROLL_NUMBER_ERROR_MESSAGE,
+  ROLL_NUMBER_MAX_LENGTH,
+  ROLL_NUMBER_MIN_LENGTH,
+  ROLL_NUMBER_PATTERN,
+} from '../../shared/rollNumber';
 
 export const adminRouter = Router();
 adminRouter.use(requireAdmin);
@@ -18,13 +25,50 @@ const dateString = z
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Dates must look like 2026-11-25.')
   .refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)), 'That is not a real date.');
 const LEVELS = ['FY', 'SY', 'TY', 'PG-I', 'PG-II'] as const;
+const optionalBatch = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .max(10, 'Batch can be at most 10 characters.')
+  .nullish()
+  .transform((value) => value || null);
 
-/** Turns a foreign-key failure (code 23503) into a clear message. */
+// No lookalike characters: no 0/O, 1/l/I.
+const TEMP_PASSWORD_ALPHABET =
+  'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+const TEMP_PASSWORD_LENGTH = 10;
+
+/** A random one-time password. Never log the result. */
+function generateTempPassword() {
+  let password = '';
+  for (let i = 0; i < TEMP_PASSWORD_LENGTH; i++) {
+    password += TEMP_PASSWORD_ALPHABET[randomInt(TEMP_PASSWORD_ALPHABET.length)];
+  }
+  return password;
+}
+
+/** Generates and hashes passwords in small batches so large uploads stay responsive. */
+async function createTempPasswords(rows: Array<{ rollNumber: string }>, batchSize = 10) {
+  const generated = new Map<string, { tempPassword: string; hash: string }>();
+  for (let i = 0; i < rows.length; i += batchSize) {
+    const batch = rows.slice(i, i + batchSize);
+    const results = await Promise.all(
+      batch.map(async (row) => {
+        const tempPassword = generateTempPassword();
+        return { rollNumber: row.rollNumber, tempPassword, hash: await hashPassword(tempPassword) };
+      })
+    );
+    for (const result of results) generated.set(result.rollNumber, result);
+  }
+  return generated;
+}
+
+/** Turns a foreign-key failure (code 23503) or a RESTRICT violation (code 23001) into a clear message. */
 async function withInUseMessage<T>(message: string, fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err: any) {
-    if (err?.code === '23503') throw new HttpError(409, message, 'IN_USE');
+    if (err?.code === '23503' || err?.code === '23001') throw new HttpError(409, message, 'IN_USE');
     throw err;
   }
 }
@@ -79,8 +123,7 @@ adminRouter.get(
     const { rows } = await db.query(
       `select (select count(*) from classes)::int                    as total_classes,
               (select count(*) from teachers where active)::int      as total_teachers,
-              (select count(*) from students)::int                   as total_students,
-              (select count(*) from forms where status = 'open')::int as open_forms`
+              (select count(*) from students)::int                   as total_students`
     );
     const forms = await loadForms('');
     const eligible = forms.reduce((n, f) => n + f.eligibleCount, 0);
@@ -89,10 +132,30 @@ adminRouter.get(
       totalClasses: rows[0].total_classes,
       totalTeachers: rows[0].total_teachers,
       totalStudents: rows[0].total_students,
-      openFormsCount: rows[0].open_forms,
+      openFormsCount: forms.filter((form) => form.availability === 'open').length,
       overallResponseRate: eligible > 0 ? round1((submitted / eligible) * 100) : 0,
       recentForms: forms,
     });
+  })
+);
+
+// ------------------------------------------------------------- comments
+
+const commentModerationSchema = z.object({ hidden: z.boolean() });
+
+adminRouter.patch(
+  '/comments/:responseId',
+  asyncHandler(async (req, res) => {
+    const responseId = idParam(req.params.responseId);
+    const { hidden } = commentModerationSchema.parse(req.body);
+    const { rows } = await db.query<{ id: string; hidden: boolean }>(
+      `update responses set comment_hidden = $2
+        where id = $1 and nullif(btrim(comment), '') is not null
+        returning id, comment_hidden as hidden`,
+      [responseId, hidden]
+    );
+    if (rows.length === 0) throw new HttpError(404, 'Comment not found.');
+    res.json(rows[0]);
   })
 );
 
@@ -189,8 +252,16 @@ adminRouter.delete(
 adminRouter.get(
   '/teachers',
   asyncHandler(async (_req, res) => {
-    const { rows } = await db.query(`select * from teachers order by name`);
-    res.json(rows.map(teacherJson));
+    const { rows } = await db.query(
+      `select t.*, a.email as login_email, a.active as login_active
+         from teachers t
+         left join admins a on a.teacher_id = t.id
+        order by t.name`
+    );
+    res.json(rows.map((row) => ({
+      ...teacherJson(row),
+      login: row.login_email === null ? null : { email: row.login_email, active: row.login_active },
+    })));
   })
 );
 
@@ -236,6 +307,71 @@ adminRouter.put(
   })
 );
 
+// ------------------------------------------------------- teacher staff logins
+// A teacher login is an `admins` row with role = 'teacher' and teacher_id set. It can only
+// ever read that one teacher's report. Passwords are generated here and returned exactly
+// once; only the hash is stored and the plain password is never logged.
+
+const teacherLoginSchema = z.object({ email: z.string().trim().email('Enter a valid email address.').max(200) });
+
+adminRouter.post(
+  '/teachers/:id/create-login',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id);
+    const { email } = teacherLoginSchema.parse(req.body);
+    const tempPassword = generateTempPassword();
+    const hash = await hashPassword(tempPassword);
+    const { rows: [login] } = await withDuplicateMessage('This teacher already has a login or the email is already in use.', () =>
+      db.query<{ email: string }>(
+        `insert into admins (email, name, role, designation, teacher_id, password_hash, must_change_password)
+         select lower($2), t.name, 'teacher', t.designation, t.id, $3, true from teachers t where t.id = $1
+         returning email`,
+        [id, email, hash]
+      )
+    );
+    if (!login) throw new HttpError(404, 'Teacher not found.');
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({ email: login.email, tempPassword });
+  })
+);
+
+adminRouter.post(
+  '/teachers/:id/reset-login-password',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id);
+    const tempPassword = generateTempPassword();
+    const { rows: [login] } = await db.query<{ email: string }>(
+      `update admins
+          set password_hash = $2, must_change_password = true, session_version = session_version + 1
+        where teacher_id = $1 and role = 'teacher' returning email`,
+      [id, await hashPassword(tempPassword)]
+    );
+    if (!login) throw new HttpError(404, 'Teacher login not found.');
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ email: login.email, tempPassword });
+  })
+);
+
+const teacherLoginStatusSchema = z.object({ active: z.boolean() });
+
+adminRouter.patch(
+  '/teachers/:id/login-status',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id);
+    const { active } = teacherLoginStatusSchema.parse(req.body);
+    const { rows: [login] } = await db.query<{ active: boolean }>(
+      `update admins
+          set active = $2, session_version = session_version + case when active and not $2 then 1 else 0 end
+        where teacher_id = $1 and role = 'teacher' returning active`,
+      [id, active]
+    );
+    if (!login) throw new HttpError(404, 'Teacher login not found.');
+    res.json(login);
+  })
+);
+
 // ------------------------------------------------------------- assignments
 
 const assignmentJson = (r: any) => ({
@@ -245,10 +381,12 @@ const assignmentJson = (r: any) => ({
   subjectId: r.subject_id,
   teacherId: r.teacher_id,
   academicYear: r.academic_year,
+  batch: r.batch,
+  teachingMode: r.teaching_mode,
 });
 
 const ASSIGNMENT_SELECT = `
-  select a.id, s.class_id, s.semester, a.subject_id, a.teacher_id, a.academic_year
+  select a.id, s.class_id, s.semester, a.subject_id, a.teacher_id, a.academic_year, a.batch, a.teaching_mode
     from assignments a
     join subjects s on s.id = a.subject_id`;
 
@@ -276,6 +414,8 @@ const assignmentSchema = z.object({
   subjectId: uuid,
   teacherId: uuid,
   academicYear: yearString,
+  batch: optionalBatch,
+  teachingMode: z.enum(['Lecture', 'Practical', 'Lecture + Practical']).default('Lecture + Practical'),
   /** false (default): this teacher replaces the subject's current teacher. true: adds a second teacher. */
   addAnother: z.boolean().default(false),
 });
@@ -296,32 +436,31 @@ adminRouter.post(
 
     const id = await db.tx(async (client) => {
       const existing = await client.query(
-        `select id, teacher_id from assignments where subject_id = $1 and academic_year = $2`,
-        [b.subjectId, b.academicYear]
+        `select id, teacher_id from assignments
+          where subject_id = $1 and academic_year = $2 and batch is not distinct from $3`,
+        [b.subjectId, b.academicYear, b.batch]
       );
       const same = existing.rows.find((r) => r.teacher_id === b.teacherId);
-      if (same) return same.id as string; // already assigned, nothing to do
+      if (same) {
+        await client.query(`update assignments set teaching_mode = $2 where id = $1`, [same.id, b.teachingMode]);
+        return same.id as string;
+      }
 
       if (!b.addAnother && existing.rows.length > 0) {
-        try {
-          await client.query(
-            `delete from assignments where subject_id = $1 and academic_year = $2 and teacher_id <> $3`,
-            [b.subjectId, b.academicYear, b.teacherId]
-          );
-        } catch (err: any) {
-          if (err?.code === '23503') {
-            throw new HttpError(
-              409,
-              'Feedback has already been collected for the current teacher of this subject, so they cannot be replaced. Add the new teacher as an additional teacher instead.',
-              'IN_USE'
-            );
-          }
-          throw err;
-        }
+        await withInUseMessage(
+          'Feedback has already been collected for the current teacher of this subject, so they cannot be replaced. Add the new teacher as an additional teacher instead.',
+          () => client.query(
+            `delete from assignments
+              where subject_id = $1 and academic_year = $2
+                and batch is not distinct from $3 and teacher_id <> $4`,
+            [b.subjectId, b.academicYear, b.batch, b.teacherId]
+          )
+        );
       }
       const inserted = await client.query(
-        `insert into assignments (subject_id, teacher_id, academic_year) values ($1, $2, $3) returning id`,
-        [b.subjectId, b.teacherId, b.academicYear]
+        `insert into assignments (subject_id, teacher_id, academic_year, batch, teaching_mode)
+         values ($1, $2, $3, $4, $5) returning id`,
+        [b.subjectId, b.teacherId, b.academicYear, b.batch, b.teachingMode]
       );
       return inserted.rows[0].id as string;
     });
@@ -361,12 +500,14 @@ const importRowSchema = z.object({
   rollNumber: z
     .string()
     .trim()
-    .min(3, 'Roll number is too short.')
-    .max(20, 'Roll number is too long.')
-    .regex(/^[A-Za-z0-9_\-/]+$/, 'Roll number may only contain letters, digits, - _ /'),
+    .min(ROLL_NUMBER_MIN_LENGTH, 'Roll number is too short.')
+    .max(ROLL_NUMBER_MAX_LENGTH, 'Roll number is too long.')
+    .regex(ROLL_NUMBER_PATTERN, ROLL_NUMBER_ERROR_MESSAGE)
+    .transform(normalizeRollNumber),
   name: z.string().trim().min(2, 'Name is too short.').max(100),
   className: z.string().trim().min(1, 'Class is missing.').max(100),
   semester: z.string().trim().min(1, 'Semester is missing.').max(30),
+  batch: optionalBatch,
   attendancePercent: z.number('Attendance must be a number.').min(0).max(100, 'Attendance cannot exceed 100.'),
   attendedClasses: z.number().int().min(0).optional(),
   totalClasses: z.number().int().min(0).optional(),
@@ -404,11 +545,14 @@ adminRouter.post(
         if (attended > total) errors.push('Attended classes cannot exceed total classes.');
 
         if (errors.length === 0) {
-          valid.set(r.rollNumber.toUpperCase(), {
-            rollNumber: r.rollNumber.toUpperCase(),
+          valid.set(r.rollNumber, {
+            rowNumber,
+            rollNumber: r.rollNumber,
             name: r.name,
             classId: cls!.id,
+            className: cls!.name,
             semester: r.semester,
+            batch: r.batch,
             percent: r.attendancePercent,
             attended,
             total,
@@ -418,44 +562,145 @@ adminRouter.post(
       if (errors.length > 0) skipped.push({ rowNumber, errors });
     });
 
-    let importedCount = 0;
     let updatedCount = 0;
+    const warnings: Array<{ rowNumber: number; rollNumber: string; message: string }> = [];
+    const credentials: Array<{
+      rollNumber: string;
+      name: string;
+      className: string;
+      semester: string;
+      batch: string | null;
+      attendancePercent: number;
+      tempPassword: string;
+      minAttendance: number | null;
+    }> = [];
 
     if (valid.size > 0) {
       const list = [...valid.values()];
-      const passwordHash = await hashPassword(config.initialStudentPassword);
-      const result = await db.query(
-        `insert into students
-           (roll_number, name, class_id, semester, attendance_percent, attended_classes, total_classes,
-            password_hash, must_change_password)
-         select t.roll, t.name, t.class_id, t.semester, t.pct, t.attended, t.total, $8, true
-           from unnest($1::text[], $2::text[], $3::uuid[], $4::text[], $5::numeric[], $6::int[], $7::int[])
-                as t(roll, name, class_id, semester, pct, attended, total)
-         on conflict (roll_number) do update
-            set name = excluded.name,
-                class_id = excluded.class_id,
-                semester = excluded.semester,
-                attendance_percent = excluded.attendance_percent,
-                attended_classes = excluded.attended_classes,
-                total_classes = excluded.total_classes,
-                updated_at = now()
-         returning (xmax = 0) as inserted`,
-        [
-          list.map((r) => r.rollNumber),
-          list.map((r) => r.name),
-          list.map((r) => r.classId),
-          list.map((r) => r.semester),
-          list.map((r) => r.percent),
-          list.map((r) => r.attended),
-          list.map((r) => r.total),
-          passwordHash,
-        ]
+      const existingRes = await db.query(`select roll_number from students where roll_number = any($1::text[])`, [
+        list.map((r) => r.rollNumber),
+      ]);
+      const existingRolls = new Set<string>(existingRes.rows.map((r) => r.roll_number));
+      const newRows = list.filter((r) => !existingRolls.has(r.rollNumber));
+
+      // Only new students get a generated password and a hash. Existing students keep theirs.
+      const tempPasswords = await createTempPasswords(newRows);
+      const passwordHashes = list.map((r) => tempPasswords.get(r.rollNumber)?.hash ?? 'unused');
+
+      const batchAssignmentRows = await db.query(
+        `select distinct s.class_id
+           from assignments a
+           join subjects s on s.id = a.subject_id
+          where a.batch is not null
+            and s.class_id = any($1::uuid[])`,
+        [[...new Set(list.map((r) => r.classId))]]
       );
-      importedCount = result.rows.filter((r) => r.inserted).length;
-      updatedCount = result.rows.length - importedCount;
+      const classesWithBatches = new Set(batchAssignmentRows.rows.map((r) => r.class_id));
+      for (const row of list) {
+        if (row.batch === null && classesWithBatches.has(row.classId)) {
+          warnings.push({
+            rowNumber: row.rowNumber,
+            rollNumber: row.rollNumber,
+            message: `${row.className} has batch-specific assignments, but this student has no batch.`,
+          });
+        }
+      }
+
+      // Commit the import only after the one-time login sheet can be prepared.
+      updatedCount = await db.tx(async (client) => {
+        const result = await client.query<{ roll_number: string; inserted: boolean }>(
+          `insert into students
+             (roll_number, name, class_id, semester, batch, attendance_percent, attended_classes, total_classes,
+              password_hash, must_change_password)
+           select t.roll, t.name, t.class_id, t.semester, t.batch, t.pct, t.attended, t.total, t.password_hash, true
+             from unnest($1::text[], $2::text[], $3::uuid[], $4::text[], $5::text[], $6::numeric[], $7::int[], $8::int[], $9::text[])
+                  as t(roll, name, class_id, semester, batch, pct, attended, total, password_hash)
+           on conflict (roll_number) do update
+              set name = excluded.name,
+                  class_id = excluded.class_id,
+                  semester = excluded.semester,
+                  batch = excluded.batch,
+                  attendance_percent = excluded.attendance_percent,
+                  attended_classes = excluded.attended_classes,
+                  total_classes = excluded.total_classes,
+                  updated_at = now()
+           returning roll_number, (xmax = 0) as inserted`,
+          [
+            list.map((r) => r.rollNumber),
+            list.map((r) => r.name),
+            list.map((r) => r.classId),
+            list.map((r) => r.semester),
+            list.map((r) => r.batch),
+            list.map((r) => r.percent),
+            list.map((r) => r.attended),
+            list.map((r) => r.total),
+            passwordHashes,
+          ]
+        );
+        const insertedStudents = result.rows.filter((r) => r.inserted).map(({ roll_number }) => {
+          const row = valid.get(roll_number);
+          const generated = tempPasswords.get(roll_number);
+          if (!row || !generated) {
+            throw new HttpError(409, 'Student records changed during the import. Please retry.');
+          }
+          return { row, tempPassword: generated.tempPassword };
+        });
+        if (insertedStudents.length === 0) return result.rows.length;
+
+        // The minimum attendance of the newest form for each new student's class + semester.
+        const classIds = [...new Set(insertedStudents.map(({ row }) => row.classId))];
+        const semesters = [...new Set(insertedStudents.map(({ row }) => row.semester))];
+        const formRows = await client.query(
+          `select distinct on (class_id, semester) class_id, semester, min_attendance
+             from forms
+            where class_id = any($1::uuid[]) and semester = any($2::text[])
+            order by class_id, semester, academic_year desc, created_at desc`,
+          [classIds, semesters]
+        );
+        const minByClassSemester = new Map<string, number>();
+        for (const f of formRows.rows) {
+          minByClassSemester.set(`${f.class_id}\u0000${f.semester}`, Number(f.min_attendance));
+        }
+
+        for (const { row, tempPassword } of insertedStudents) {
+          credentials.push({
+            rollNumber: row.rollNumber,
+            name: row.name,
+            className: row.className,
+            semester: row.semester,
+            batch: row.batch,
+            attendancePercent: row.percent,
+            tempPassword,
+            minAttendance: minByClassSemester.get(`${row.classId}\u0000${row.semester}`) ?? null,
+          });
+        }
+        return result.rows.length - insertedStudents.length;
+      });
     }
 
-    res.json({ importedCount, updatedCount, skipped });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ importedCount: credentials.length, updatedCount, skipped, warnings, credentials });
+  })
+);
+
+adminRouter.post(
+  '/students/:id/reset-password',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id);
+    const { rows } = await db.query(`select roll_number, name from students where id = $1`, [id]);
+    if (rows.length === 0) throw new HttpError(404, 'Student not found.');
+
+    const tempPassword = generateTempPassword();
+    const passwordHash = await hashPassword(tempPassword);
+    await db.query(
+      `update students
+          set password_hash = $2, must_change_password = true, updated_at = now()
+        where id = $1`,
+      [id, passwordHash]
+    );
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ rollNumber: rows[0].roll_number, name: rows[0].name, tempPassword });
   })
 );
 
@@ -495,8 +740,16 @@ const formSchema = z.object({
 
 /** A form can only be opened if it has questions and at least one teacher to rate. */
 async function assertCanOpen(client: Queryable, classId: string, semester: string, academicYear: string) {
-  const teachers = await expectedAssignments(classId, semester, academicYear, client);
-  if (teachers.length === 0) {
+  const { rows } = await client.query(
+    `select exists(
+       select 1 from assignments a
+       join subjects s on s.id = a.subject_id
+       join teachers t on t.id = a.teacher_id
+       where s.class_id = $1 and s.semester = $2 and a.academic_year = $3 and t.active
+     ) as has_teacher`,
+    [classId, semester, academicYear]
+  );
+  if (!rows[0].has_teacher) {
     throw new HttpError(
       422,
       'Assign at least one teacher to this class and semester before opening the form.',
@@ -533,8 +786,8 @@ adminRouter.post(
           'A form already exists for this class, semester and academic year. Edit that form instead.',
           () =>
             client.query(
-              `insert into forms (title, class_id, semester, academic_year, min_attendance, open_date, close_date, status)
-               values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+              `insert into forms (title, class_id, semester, academic_year, min_attendance, open_date, close_date, status, questions_published)
+               values ($1, $2, $3, $4, $5, $6, $7, $8, $8 <> 'draft') returning id`,
               [title, b.classId, b.semester, b.academicYear, b.minAttendance, b.openDate, b.closeDate, b.status]
             )
         );
@@ -559,7 +812,7 @@ adminRouter.post(
       }
       if (b.status === 'open') await assertCanOpen(client, b.classId, b.semester, b.academicYear);
 
-      const locked = old.status !== 'draft' || used;
+      const locked = old.questions_published || old.status !== 'draft' || used;
       if (locked) {
         const stored = await client.query(
           `select category, text from form_questions where form_id = $1 order by sort_order`,
@@ -583,9 +836,10 @@ adminRouter.post(
           client.query(
             `update forms
                 set title = $2, class_id = $3, semester = $4, academic_year = $5, min_attendance = $6,
-                    open_date = $7, close_date = $8, status = $9, updated_at = now()
+                    open_date = $7, close_date = $8, status = $9, updated_at = now(),
+                    questions_published = $10 or $9 <> 'draft'
               where id = $1`,
-            [b.id, title, b.classId, b.semester, b.academicYear, b.minAttendance, b.openDate, b.closeDate, b.status]
+            [b.id, title, b.classId, b.semester, b.academicYear, b.minAttendance, b.openDate, b.closeDate, b.status, locked]
           )
       );
       if (!locked) {
@@ -634,7 +888,12 @@ adminRouter.patch(
         if (q.rows[0].n === 0) throw new HttpError(422, 'Add at least one question before opening the form.');
         await assertCanOpen(client, f.class_id, f.semester, f.academic_year);
       }
-      await client.query(`update forms set status = $2, updated_at = now() where id = $1`, [id, status]);
+      await client.query(
+        `update forms set status = $2, updated_at = now(),
+                          questions_published = questions_published or status <> 'draft' or $2 <> 'draft'
+          where id = $1`,
+        [id, status]
+      );
     });
 
     const [form] = await loadForms('f.id = $1', [id]);

@@ -1,270 +1,203 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { RATING_SCALE } from '../../src/types';
-import type { AnalysisReportPayload, ClassLevel, TeacherAnalysisItem } from '../../src/types';
-import { requireStaff } from '../auth';
+import type { AnalysisReportPayload, ClassLevel, TeacherSummaryItem } from '../../src/types';
+import {
+  MIN_RESPONSES_TO_SHOW,
+  addRatings,
+  averageRating,
+  emptyRatings,
+  loadAnalysisComments,
+  loadAnalysisRows,
+  periodFilterSql,
+  publishCount,
+  ratingDistribution,
+  responseRate,
+  rowFilter,
+  scoreAnalysisRows,
+  type ScoredRow,
+} from '../analysisData';
+import { requireAnalysisStaff, requireStaff } from '../auth';
 import { db } from '../db';
-import { asyncHandler } from '../errors';
-import { round1, round2 } from '../queries';
+import { asyncHandler, idParam } from '../errors';
+import { round2 } from '../queries';
+import { assertCanViewTeacher, getTeacherReport, listTeacherAnalysis } from '../teacherAnalysis';
+import { staffTeacherAiReportRouter } from './teacherAiReports';
+
+export { MIN_RESPONSES_TO_SHOW } from '../analysisData';
 
 export const analysisRouter = Router();
-analysisRouter.use(requireStaff);
 
-/** A teacher/subject/class with fewer responses than this is hidden, so no single student can be identified. */
-export const MIN_RESPONSES_TO_SHOW = 5;
-
-const filterSchema = z.object({
+const teacherFilterSchema = z.object({
   academicYear: z.string().max(20).default('ALL'),
-  level: z.string().max(10).default('ALL'),
   semester: z.string().max(30).default('ALL'),
+});
+
+const filterSchema = teacherFilterSchema.extend({
+  level: z.string().max(10).default('ALL'),
   course: z.string().max(100).default('ALL'),
 });
 
-// $1 academic year, $2 level, $3 semester, $4 course. 'ALL' means no filter.
-const FILTER_SQL = `
-  ($1 = 'ALL' or f.academic_year = $1)
-  and ($2 = 'ALL' or c.level = $2)
-  and ($3 = 'ALL' or f.semester = $3)
-  and ($4 = 'ALL' or c.course = $4)`;
-
-interface Group {
-  assignmentId: string;
-  teacherId: string;
-  teacherName: string;
-  department: string;
-  subjectCode: string;
-  subjectName: string;
-  classId: string;
-  className: string;
+interface ClassParticipation {
+  class_id: string;
+  class_name: string;
   level: ClassLevel;
   course: string;
+  academic_year: string;
   semester: string;
-  responseCount: number;
-  dist: [number, number, number, number, number];
-  cats: Record<string, { sum: number; count: number }>;
-  comments: Array<{ submittedAt: string; text: string }>;
+  eligible: number;
+  submitted: number;
 }
 
-const sumDist = (d: number[]) => d.reduce((n, c, i) => n + c * (i + 1), 0);
-const countDist = (d: number[]) => d.reduce((n, c) => n + c, 0);
+function teacherSummaries(visible: ScoredRow[]): TeacherSummaryItem[] {
+  const byTeacher = new Map<string, ScoredRow[]>();
+  for (const row of visible) {
+    const entry = byTeacher.get(row.teacher_id) ?? [];
+    entry.push(row);
+    byTeacher.set(row.teacher_id, entry);
+  }
+
+  return [...byTeacher.values()].map((rows) => {
+    const first = rows[0];
+    const distribution = emptyRatings();
+    const byClass = new Map<string, { row: ScoredRow; distribution: ReturnType<typeof emptyRatings>; responses: number }>();
+    for (const row of rows) {
+      addRatings(distribution, row.distribution);
+      const entry = byClass.get(row.class_id) ?? { row, distribution: emptyRatings(), responses: 0 };
+      addRatings(entry.distribution, row.distribution);
+      entry.responses += row.response_count;
+      byClass.set(row.class_id, entry);
+    }
+    return {
+      teacherId: first.teacher_id,
+      teacherName: first.teacher_name,
+      department: first.department,
+      overallAverage: round2(averageRating(distribution)!),
+      responseCount: rows.reduce((total, row) => total + row.response_count, 0),
+      classes: [...byClass.values()].map((entry) => ({
+        classId: entry.row.class_id,
+        className: entry.row.class_name,
+        level: entry.row.level,
+        course: entry.row.course,
+        averageScore: round2(averageRating(entry.distribution)!),
+        responseCount: entry.responses,
+      })),
+    };
+  }).sort((a, b) => b.overallAverage - a.overallAverage);
+}
+
+analysisRouter.get(
+  '/teachers/:teacherId',
+  requireStaff,
+  asyncHandler(async (req, res) => {
+    const user = req.admin!;
+    const teacherId = (user.role === 'teacher' ? req.params.teacherId : idParam(req.params.teacherId)).toLowerCase();
+    // Other report IDs must return the same 404 even when the period filters are invalid.
+    if (user.role === 'teacher') await assertCanViewTeacher(user, teacherId);
+    const filters = teacherFilterSchema.parse(req.query);
+    res.json(await getTeacherReport(user, teacherId, filters));
+  })
+);
+
+// The individual report above is the only analysis endpoint available to a teacher.
+analysisRouter.use(requireAnalysisStaff);
+analysisRouter.use('/teachers/:teacherId/ai-report', staffTeacherAiReportRouter);
+
+analysisRouter.get(
+  '/teachers',
+  asyncHandler(async (req, res) => {
+    const filters = teacherFilterSchema.parse(req.query);
+    res.json(await listTeacherAnalysis(req.admin!, filters));
+  })
+);
 
 analysisRouter.post(
   '/',
   asyncHandler(async (req, res) => {
     const filters = filterSchema.parse(req.body);
     const admin = req.admin!;
-
-    // An HOD can only ever see their own course. This is decided here, never by the browser.
-    const course = admin.role === 'hod' && admin.course ? admin.course : filters.course;
-    const params = [filters.academicYear, filters.level, filters.semester, course];
-
-    const [formRows, groupRows, ratingRows, commentRows] = await Promise.all([
-      db.query(
-        `select c.id as class_id, c.name as class_name, c.level, c.course, f.semester,
+    const scope = rowFilter(admin);
+    const effectiveFilters = { ...filters, course: admin.role === 'admin' ? filters.course : 'ALL' };
+    const reportCourse = admin.role === 'hod' ? admin.course : filters.course === 'ALL' ? null : filters.course;
+    const [forms, rows] = await Promise.all([
+      db.query<ClassParticipation>(
+        `select c.id as class_id, c.name as class_name, c.level, c.course, f.academic_year, f.semester,
                 (select count(*) from students s
                   where s.class_id = f.class_id and s.semester = f.semester
                     and s.attendance_percent >= f.min_attendance)::int as eligible,
                 (select count(*) from submissions sub where sub.form_id = f.id)::int as submitted
            from forms f join classes c on c.id = f.class_id
-          where f.status <> 'draft' and ${FILTER_SQL}
+          where f.status <> 'draft' and ${scope.sql} and ${periodFilterSql}
+            and ($5 = 'ALL' or c.level = $5) and ($6 = 'ALL' or c.course = $6)
           order by c.level, c.name`,
-        params
+        [...scope.params, filters.academicYear, filters.semester, filters.level, effectiveFilters.course]
       ),
-      db.query(
-        `select a.id as assignment_id, t.id as teacher_id, t.name as teacher_name, t.department,
-                s.code as subject_code, s.name as subject_name,
-                c.id as class_id, c.name as class_name, c.level, c.course, f.semester,
-                count(r.id)::int as response_count
-           from responses r
-           join forms f on f.id = r.form_id
-           join classes c on c.id = f.class_id
-           join assignments a on a.id = r.assignment_id
-           join subjects s on s.id = a.subject_id
-           join teachers t on t.id = a.teacher_id
-          where ${FILTER_SQL}
-          group by a.id, t.id, s.id, c.id, f.id`,
-        params
-      ),
-      db.query(
-        `select r.assignment_id, q.category, rr.score, count(*)::int as n
-           from response_ratings rr
-           join responses r on r.id = rr.response_id
-           join form_questions q on q.id = rr.question_id
-           join forms f on f.id = r.form_id
-           join classes c on c.id = f.class_id
-          where ${FILTER_SQL}
-          group by r.assignment_id, q.category, rr.score`,
-        params
-      ),
-      db.query(
-        `select r.assignment_id, r.submitted_on::text as submitted_on, r.comment
-           from responses r
-           join forms f on f.id = r.form_id
-           join classes c on c.id = f.class_id
-          where r.comment is not null and r.comment <> '' and ${FILTER_SQL}
-          order by r.submitted_on desc, r.id
-          limit 5000`,
-        params
-      ),
+      loadAnalysisRows(admin, effectiveFilters),
     ]);
 
-    // ---- assemble groups
-    const groups = new Map<string, Group>();
-    for (const g of groupRows.rows) {
-      groups.set(g.assignment_id, {
-        assignmentId: g.assignment_id,
-        teacherId: g.teacher_id,
-        teacherName: g.teacher_name,
-        department: g.department,
-        subjectCode: g.subject_code,
-        subjectName: g.subject_name,
-        classId: g.class_id,
-        className: g.class_name,
-        level: g.level,
-        course: g.course,
-        semester: g.semester,
-        responseCount: g.response_count,
-        dist: [0, 0, 0, 0, 0],
-        cats: {},
-        comments: [],
-      });
-    }
-    for (const r of ratingRows.rows) {
-      const g = groups.get(r.assignment_id);
-      if (!g) continue;
-      g.dist[r.score - 1] += r.n;
-      const c = (g.cats[r.category] ??= { sum: 0, count: 0 });
-      c.sum += r.score * r.n;
-      c.count += r.n;
-    }
-    for (const c of commentRows.rows) {
-      groups.get(c.assignment_id)?.comments.push({ submittedAt: c.submitted_on, text: c.comment });
-    }
+    const visible = scoreAnalysisRows(rows).rows.filter((row) => row.average !== null);
+    const teacherRankings = visible.map((row) => ({
+      assignmentId: row.assignment_id,
+      teacherId: row.teacher_id,
+      teacherName: row.teacher_name,
+      department: row.department,
+      subjectCode: row.subject_code,
+      subjectName: row.subject_name,
+      teachingMode: row.teaching_mode,
+      className: row.class_name,
+      level: row.level,
+      course: row.course,
+      academicYear: row.academic_year,
+      semester: row.semester,
+      batch: row.batch,
+      responseCount: row.response_count,
+      averageScore: round2(row.average!),
+      categoryAverages: Object.fromEntries([...row.categories].map(([category, counts]) =>
+        [category, round2(averageRating(counts)!)])
+      ),
+      distribution: row.distribution.map(publishCount),
+    })).sort((a, b) => b.averageScore - a.averageScore);
 
-    // ---- apply the privacy rule
-    const visible: Group[] = [];
-    const hiddenTeachersNotice: AnalysisReportPayload['hiddenTeachersNotice'] = [];
-    for (const g of groups.values()) {
-      if (g.responseCount < MIN_RESPONSES_TO_SHOW) {
-        hiddenTeachersNotice.push({
-          teacherName: g.teacherName,
-          subjectName: `${g.subjectCode} · ${g.subjectName}`,
-          responseCount: g.responseCount,
-        });
-      } else {
-        visible.push(g);
+    const overallDist = emptyRatings();
+    const overallCats = new Map<string, ReturnType<typeof emptyRatings>>();
+    for (const row of visible) {
+      addRatings(overallDist, row.distribution);
+      for (const [category, ratings] of row.categories) {
+        const counts = overallCats.get(category) ?? emptyRatings();
+        addRatings(counts, ratings);
+        overallCats.set(category, counts);
       }
     }
+    const average = averageRating(overallDist);
+    const visibleForms = forms.rows.filter((f) => f.submitted >= MIN_RESPONSES_TO_SHOW);
+    const totalEligible = publishCount(visibleForms.reduce((n, f) => n + f.eligible, 0));
+    const totalResponses = publishCount(visibleForms.reduce((n, f) => n + f.submitted, 0));
 
-    const teacherRankings: TeacherAnalysisItem[] = visible
-      .map((g) => {
-        const total = countDist(g.dist);
-        const categoryAverages: Record<string, number> = {};
-        for (const [cat, v] of Object.entries(g.cats)) categoryAverages[cat] = round2(v.sum / v.count);
-        return {
-          teacherId: g.teacherId,
-          teacherName: g.teacherName,
-          department: g.department,
-          subjectCode: g.subjectCode,
-          subjectName: g.subjectName,
-          className: g.className,
-          level: g.level,
-          course: g.course,
-          semester: g.semester,
-          responseCount: g.responseCount,
-          averageScore: total > 0 ? round2(sumDist(g.dist) / total) : 0,
-          categoryAverages,
-          distribution: g.dist,
-          comments: g.comments.map((c) => ({ submittedAt: c.submittedAt, text: c.text })),
-        };
-      })
-      .sort((a, b) => b.averageScore - a.averageScore);
-
-    // ---- totals from visible groups only
-    const overallDist = [0, 0, 0, 0, 0];
-    const overallCats: Record<string, { sum: number; count: number }> = {};
-    for (const g of visible) {
-      g.dist.forEach((n, i) => (overallDist[i] += n));
-      for (const [cat, v] of Object.entries(g.cats)) {
-        const c = (overallCats[cat] ??= { sum: 0, count: 0 });
-        c.sum += v.sum;
-        c.count += v.count;
-      }
-    }
-    const grandCount = countDist(overallDist);
-
-    const totalEligible = formRows.rows.reduce((n, f) => n + f.eligible, 0);
-    const totalResponses = formRows.rows.reduce((n, f) => n + f.submitted, 0);
-
-    // ---- per-teacher roll-up: average in each class, then one overall average
-    const byTeacher = new Map<string, { g: Group[] }>();
-    for (const g of visible) {
-      const entry = byTeacher.get(g.teacherId) ?? { g: [] };
-      entry.g.push(g);
-      byTeacher.set(g.teacherId, entry);
-    }
-    const teacherSummaries = [...byTeacher.values()]
-      .map(({ g: list }) => {
-        const dist = [0, 0, 0, 0, 0];
-        const perClass = new Map<string, { dist: number[]; g: Group; responses: number }>();
-        for (const g of list) {
-          g.dist.forEach((n, i) => (dist[i] += n));
-          const c = perClass.get(g.classId) ?? { dist: [0, 0, 0, 0, 0], g, responses: 0 };
-          g.dist.forEach((n, i) => (c.dist[i] += n));
-          c.responses += g.responseCount;
-          perClass.set(g.classId, c);
-        }
-        const total = countDist(dist);
-        return {
-          teacherId: list[0].teacherId,
-          teacherName: list[0].teacherName,
-          department: list[0].department,
-          overallAverage: total > 0 ? round2(sumDist(dist) / total) : 0,
-          responseCount: list.reduce((n, g) => n + g.responseCount, 0),
-          classes: [...perClass.values()].map((c) => ({
-            classId: c.g.classId,
-            className: c.g.className,
-            level: c.g.level,
-            course: c.g.course,
-            averageScore: countDist(c.dist) > 0 ? round2(sumDist(c.dist) / countDist(c.dist)) : 0,
-            responseCount: c.responses,
-          })),
-        };
-      })
-      .sort((a, b) => b.overallAverage - a.overallAverage);
-
-    const payload: AnalysisReportPayload & { teacherSummaries: typeof teacherSummaries } = {
+    const payload: AnalysisReportPayload = {
+      scope: { ...filters, course: reportCourse },
       summary: {
         totalResponses,
         totalEligible,
-        responseRate: totalEligible > 0 ? round1((totalResponses / totalEligible) * 100) : 0,
-        overallAverage: grandCount > 0 ? round2(sumDist(overallDist) / grandCount) : 0,
+        responseRate: responseRate(totalResponses, totalEligible),
+        overallAverage: average === null ? null : round2(average),
         visibleTeachersCount: visible.length,
-        hiddenTeachersCount: hiddenTeachersNotice.length,
+        hiddenTeachersCount: rows.filter((row) => row.response_count > 0 && row.response_count < MIN_RESPONSES_TO_SHOW).length,
       },
       teacherRankings,
-      hiddenTeachersNotice,
-      categoryAverages: Object.entries(overallCats).map(([category, v]) => ({
+      teacherComments: await loadAnalysisComments(visible, admin, 5000),
+      categoryAverages: [...overallCats].map(([category, counts]) => ({
         category,
-        average: round2(v.sum / v.count),
+        average: round2(averageRating(counts)!),
       })),
-      ratingDistribution: RATING_SCALE.map((scale, i) => ({
-        rating: scale.value,
-        label: scale.label,
-        count: overallDist[i],
-        percent: grandCount > 0 ? round1((overallDist[i] / grandCount) * 100) : 0,
-      })),
-      classResponseRates: formRows.rows.map((f) => ({
-        classId: f.class_id,
-        className: f.class_name,
-        level: f.level,
-        course: f.course,
-        semester: f.semester,
-        eligible: f.eligible,
-        submitted: f.submitted,
-        rate: f.eligible > 0 ? round1((f.submitted / f.eligible) * 100) : 0,
-      })),
-      teacherSummaries,
+      ratingDistribution: ratingDistribution(overallDist),
+      classResponseRates: visibleForms.map((f) => {
+        const eligible = publishCount(f.eligible);
+        return {
+          classId: f.class_id, className: f.class_name, level: f.level, course: f.course,
+          academicYear: f.academic_year, semester: f.semester,
+          eligible, submitted: f.submitted, rate: responseRate(f.submitted, eligible),
+        };
+      }),
+      teacherSummaries: teacherSummaries(visible),
     };
 
     res.json(payload);
@@ -275,19 +208,18 @@ analysisRouter.post(
 analysisRouter.get(
   '/filters',
   asyncHandler(async (req, res) => {
-    const admin = req.admin!;
-    const course = admin.role === 'hod' ? admin.course : null;
+    const scope = rowFilter(req.admin!);
 
     const years = await db.query(
       `select distinct f.academic_year
          from forms f join classes c on c.id = f.class_id
-        where ($1::text is null or c.course = $1)
+        where ${scope.sql}
         order by f.academic_year desc`,
-      [course]
+      scope.params
     );
     const courses = await db.query(
-      `select distinct course from classes where ($1::text is null or course = $1) order by course`,
-      [course]
+      `select distinct c.course from classes c where ${scope.sql} order by c.course`,
+      scope.params
     );
     res.json({
       academicYears: years.rows.map((r) => r.academic_year),

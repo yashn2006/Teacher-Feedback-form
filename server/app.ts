@@ -9,6 +9,7 @@ import { aiRouter } from './routes/ai';
 import { analysisRouter } from './routes/analysis';
 import { authRouter } from './routes/auth';
 import { studentRouter } from './routes/student';
+import { teacherAiReportRouter } from './routes/teacherAiReports';
 
 /** The API only. server.ts adds the React app (Vite in development, static files in production). */
 export function createApp() {
@@ -43,6 +44,7 @@ export function createApp() {
 
   app.use('/api/auth', authRouter);
   app.use('/api/student', studentRouter);
+  app.use('/api/teacher', teacherAiReportRouter);
   // Analysis is open to HODs too, so it is mounted before the admin-only router.
   app.use('/api/admin/analysis', analysisRouter);
   app.use('/api/admin', adminRouter);

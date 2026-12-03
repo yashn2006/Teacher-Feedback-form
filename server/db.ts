@@ -71,10 +71,12 @@ export const db = {
   },
 };
 
+export const TODAY_IN_INDIA_SQL = `(now() at time zone 'Asia/Kolkata')::date`;
+
 /** Today's date in India as 'YYYY-MM-DD'. Form open/close dates are compared against this. */
 export async function todayInIndia(): Promise<string> {
   const { rows } = await db.query<{ today: string }>(
-    `select ((now() at time zone 'Asia/Kolkata')::date)::text as today`
+    `select (${TODAY_IN_INDIA_SQL})::text as today`
   );
   return rows[0].today;
 }

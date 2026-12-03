@@ -1,0 +1,6 @@
+{
+  "name": "SIES Teacher Evaluation System",
+  "description": "Academic faculty evaluation portal for students, Heads of Department, and college administration at SIES.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

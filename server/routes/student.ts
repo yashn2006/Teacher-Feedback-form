@@ -3,7 +3,7 @@ import { Router } from 'express';
 import type { EvaluationForm, FeedbackState, StudentDashboardPayload } from '../../src/types';
 import { z } from 'zod';
 import { requireActiveStudent } from '../auth';
-import { db, todayInIndia } from '../db';
+import { db } from '../db';
 import { asyncHandler, HttpError, idParam } from '../errors';
 import { expectedAssignments, loadForms, loadStudents, toIso } from '../queries';
 
@@ -17,7 +17,6 @@ studentRouter.get(
   asyncHandler(async (req, res) => {
     const session = req.student!;
     const [student] = await loadStudents('s.id = $1', [session.id]);
-    const today = await todayInIndia();
 
     // The newest published form for this student's class and semester.
     const forms = await loadForms(`f.class_id = $1 and f.semester = $2 and f.status <> 'draft'`, [
@@ -34,9 +33,9 @@ studentRouter.get(
       if (record) {
         feedbackState = 'submitted';
         submissionRecord = record;
-      } else if (form.status === 'closed' || today > form.closeDate) {
+      } else if (form.availability === 'closed' || form.availability === 'expired') {
         feedbackState = 'closed';
-      } else if (today < form.openDate) {
+      } else if (form.availability === 'scheduled') {
         // Published but the opening date has not arrived yet: show nothing.
         feedbackState = 'none';
         form = null;
@@ -48,7 +47,7 @@ studentRouter.get(
     }
 
     const subjects = form
-      ? await expectedAssignments(student.classId, student.semester, form.academicYear)
+      ? await expectedAssignments(student.classId, student.semester, form.academicYear, student.batch)
       : [];
 
     const payload: StudentDashboardPayload = { student, form, feedbackState, subjects, submissionRecord };
@@ -88,7 +87,6 @@ studentRouter.post(
     const formId = idParam(req.params.formId);
     const { entries } = submitSchema.parse(req.body);
     const student = req.student!;
-    const today = await todayInIndia();
 
     const result = await db.tx(async (client) => {
       // Lock the form row so it cannot be closed halfway through this submission.
@@ -100,7 +98,7 @@ studentRouter.post(
       if (form.classId !== student.class_id || form.semester !== student.semester) {
         throw new HttpError(403, 'This evaluation form is not for your class.', 'WRONG_CLASS');
       }
-      if (form.status !== 'open' || today > form.closeDate || today < form.openDate) {
+      if (form.availability !== 'open') {
         throw new HttpError(409, 'This evaluation form is no longer open for submissions.', 'FORM_CLOSED');
       }
       if (student.attendance_percent < form.minAttendance) {
@@ -112,7 +110,13 @@ studentRouter.post(
       }
 
       // The answers must cover exactly the teachers on this student's form.
-      const expected = await expectedAssignments(form.classId, form.semester, form.academicYear, client);
+      const expected = await expectedAssignments(
+        form.classId,
+        form.semester,
+        form.academicYear,
+        student.batch,
+        client
+      );
       const byKey = new Map(expected.map((e) => [`${e.subjectId}:${e.teacherId}`, e]));
       if (entries.length !== expected.length) {
         throw new HttpError(422, 'Please complete the feedback for every teacher on the form.');

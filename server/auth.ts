@@ -18,6 +18,7 @@ export interface StudentSessionRow {
   name: string;
   class_id: string;
   semester: string;
+  batch: string | null;
   attendance_percent: number;
   must_change_password: boolean;
 }
@@ -26,10 +27,16 @@ export interface AdminSessionRow {
   id: string;
   email: string;
   name: string;
-  role: 'admin' | 'hod';
+  role: 'admin' | 'hod' | 'teacher';
   course: string | null;
   designation: string;
+  /** Set only for teacher logins: the teacher record this account may read. */
+  teacher_id: string | null;
+  must_change_password: boolean;
+  session_version: number;
 }
+
+export const staffSessionColumns = 'id, email, name, role, course, designation, teacher_id, must_change_password, session_version';
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -57,9 +64,9 @@ export async function verifyPassword(plain: string, hash: string | null | undefi
 
 // ---------- session cookies ----------
 
-export function issueSession(res: Response, kind: SessionKind, id: string) {
+export function issueSession(res: Response, kind: SessionKind, id: string, sessionVersion?: number) {
   const hours = kind === 'student' ? config.studentSessionHours : config.adminSessionHours;
-  const token = jwt.sign({ sub: id, kind }, config.jwtSecret, {
+  const token = jwt.sign({ sub: id, kind, sessionVersion }, config.jwtSecret, {
     algorithm: 'HS256',
     expiresIn: `${hours}h`,
   });
@@ -82,12 +89,16 @@ export function clearSession(res: Response, kind: SessionKind) {
 }
 
 function readSessionId(req: Request, kind: SessionKind): string | null {
+  return readSession(req, kind)?.sub ?? null;
+}
+
+function readSession(req: Request, kind: SessionKind): (jwt.JwtPayload & { sub: string }) | null {
   const token = req.cookies?.[COOKIE_NAME[kind]];
   if (typeof token !== 'string' || token.length === 0) return null;
   try {
     const payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] }) as jwt.JwtPayload;
     if (payload.kind !== kind || typeof payload.sub !== 'string') return null;
-    return payload.sub;
+    return { ...payload, sub: payload.sub };
   } catch {
     return null;
   }
@@ -101,7 +112,7 @@ export const requireStudent: RequestHandler = asyncHandler(async (req, _res, nex
   if (!id) throw new HttpError(401, 'Please log in to continue.', 'UNAUTHENTICATED');
 
   const { rows } = await db.query<StudentSessionRow>(
-    `select id, roll_number, name, class_id, semester, attendance_percent, must_change_password
+    `select id, roll_number, name, class_id, semester, batch, attendance_percent, must_change_password
        from students where id = $1`,
     [id]
   );
@@ -124,28 +135,54 @@ export const requireActiveStudent: RequestHandler = (req, res, next) => {
 };
 
 async function loadAdmin(req: Request): Promise<AdminSessionRow> {
-  const id = readSessionId(req, 'admin');
-  if (!id) throw new HttpError(401, 'Please log in to continue.', 'UNAUTHENTICATED');
+  const session = readSession(req, 'admin');
+  if (!session) throw new HttpError(401, 'Please log in to continue.', 'UNAUTHENTICATED');
   const { rows } = await db.query<AdminSessionRow>(
-    `select id, email, name, role, course, designation from admins where id = $1`,
-    [id]
+    `select ${staffSessionColumns} from admins where id = $1 and active`,
+    [session.sub]
   );
-  if (rows.length === 0) throw new HttpError(401, 'Please log in to continue.', 'UNAUTHENTICATED');
-  return rows[0];
+  const [admin] = rows;
+  // Version zero also accepts existing, unversioned admin and HOD sessions.
+  if (!admin || (session.sessionVersion ?? 0) !== admin.session_version) {
+    throw new HttpError(401, 'Please log in to continue.', 'UNAUTHENTICATED');
+  }
+  return admin;
 }
 
-/** Any staff login: admin or HOD. */
+/** Load an active staff login, including a staff member who still needs to change their password. */
 export const requireStaff: RequestHandler = asyncHandler(async (req, _res, next) => {
   req.admin = await loadAdmin(req);
   next();
 });
 
-/** Full administrators only. HODs are refused. */
+export function assertStaffPasswordChanged(admin: AdminSessionRow) {
+  if (admin.must_change_password) {
+    throw new HttpError(
+      403,
+      'Please change your temporary password before continuing.',
+      'PASSWORD_CHANGE_REQUIRED'
+    );
+  }
+}
+
+/** Full administrators only. HODs and teachers are refused. */
 export const requireAdmin: RequestHandler = asyncHandler(async (req, _res, next) => {
   const admin = await loadAdmin(req);
   if (admin.role !== 'admin') {
     throw new HttpError(403, 'Only administrators can do this.', 'FORBIDDEN');
   }
+  assertStaffPasswordChanged(admin);
+  req.admin = admin;
+  next();
+});
+
+/** Administrators and HODs only. Used by routes a teacher must never reach. */
+export const requireAnalysisStaff: RequestHandler = asyncHandler(async (req, _res, next) => {
+  const admin = await loadAdmin(req);
+  if (admin.role !== 'admin' && admin.role !== 'hod') {
+    throw new HttpError(403, 'Teachers can only view their own report.', 'FORBIDDEN');
+  }
+  assertStaffPasswordChanged(admin);
   req.admin = admin;
   next();
 });

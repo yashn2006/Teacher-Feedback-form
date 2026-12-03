@@ -5,7 +5,7 @@ import type {
   StudentRecord,
   SubjectTeacherPair,
 } from '../src/types';
-import { db } from './db';
+import { db, TODAY_IN_INDIA_SQL } from './db';
 
 /** Anything with a query method: the pool wrapper or a transaction client. */
 export interface Queryable {
@@ -32,11 +32,19 @@ const FORM_SELECT = `
          f.open_date::text  as open_date,
          f.close_date::text as close_date,
          f.status,
+         case
+           when f.status <> 'open' then f.status
+           when ${TODAY_IN_INDIA_SQL} < f.open_date then 'scheduled'
+           when ${TODAY_IN_INDIA_SQL} > f.close_date then 'expired'
+           else f.status
+         end as availability,
+         f.questions_published,
          (select count(*) from students s
            where s.class_id = f.class_id
              and s.semester = f.semester
              and s.attendance_percent >= f.min_attendance)::int as eligible_count,
-         (select count(*) from submissions sub where sub.form_id = f.id)::int as submitted_count
+         (select count(*) from submissions sub where sub.form_id = f.id)::int as submitted_count,
+         exists (select 1 from responses r where r.form_id = f.id) as has_responses
     from forms f
     join classes c on c.id = f.class_id`;
 
@@ -74,6 +82,8 @@ export async function loadForms(
     openDate: r.open_date,
     closeDate: r.close_date,
     status: r.status as FormStatus,
+    availability: r.availability,
+    questionsLocked: r.questions_published || r.status !== 'draft' || r.submitted_count > 0 || r.has_responses,
     questions: qs.rows
       .filter((x) => x.form_id === r.id)
       .map((x) => ({ id: x.id, category: x.category, text: x.text, order: x.sort_order })),
@@ -99,6 +109,7 @@ export async function loadStudents(
             c.course as course,
             c.level  as level,
             s.semester,
+            s.batch,
             s.attendance_percent,
             s.attended_classes,
             s.total_classes,
@@ -135,6 +146,7 @@ export async function loadStudents(
       course: r.course,
       level: r.level as ClassLevel,
       semester: r.semester,
+      batch: r.batch,
       attendancePercent: r.attendance_percent,
       attendedClasses: r.attended_classes,
       totalClasses: r.total_classes,
@@ -152,6 +164,7 @@ export async function expectedAssignments(
   classId: string,
   semester: string,
   academicYear: string,
+  batch: string | null,
   q: Queryable = db
 ): Promise<Array<SubjectTeacherPair & { assignmentId: string }>> {
   const { rows } = await q.query(
@@ -159,19 +172,22 @@ export async function expectedAssignments(
             s.id   as subject_id,
             s.code as subject_code,
             s.name as subject_name,
-            t.id   as teacher_id,
-            t.name as teacher_name,
-            t.designation,
-            t.department
+             t.id   as teacher_id,
+             t.name as teacher_name,
+             t.designation,
+             t.department,
+             a.teaching_mode,
+             a.batch
        from assignments a
        join subjects s on s.id = a.subject_id
        join teachers t on t.id = a.teacher_id
       where s.class_id = $1
         and s.semester = $2
-        and a.academic_year = $3
-        and t.active
-      order by s.code, t.name`,
-    [classId, semester, academicYear]
+         and a.academic_year = $3
+         and (a.batch is null or a.batch = $4)
+         and t.active
+       order by s.code, a.batch nulls first, t.name`,
+    [classId, semester, academicYear, batch]
   );
   return rows.map((r) => ({
     assignmentId: r.assignment_id,
@@ -182,5 +198,7 @@ export async function expectedAssignments(
     teacherName: r.teacher_name,
     teacherDesignation: r.designation,
     teacherDepartment: r.department,
+    batch: r.batch,
+    teachingMode: r.teaching_mode,
   }));
 }

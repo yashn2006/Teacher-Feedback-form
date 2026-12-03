@@ -252,6 +252,8 @@ export function StudentFeedbackPage() {
                     ? 'Evaluation Already Submitted'
                     : data.feedbackState === 'not_eligible'
                     ? 'Not Eligible to Submit Feedback'
+                    : data.feedbackState === 'closed'
+                    ? 'Evaluation Form Closed'
                     : 'Evaluation Form Unavailable'}
                 </h1>
                 <p className="text-sm text-slate-700 mt-2">
@@ -261,7 +263,11 @@ export function StudentFeedbackPage() {
                     ? `Your attendance (${data.student.attendancePercent}%) is below the required ${
                         data.form?.minAttendance ?? 75
                       }% minimum.`
-                    : 'This evaluation form is currently closed or not yet active.'}
+                    : data.form?.availability === 'expired'
+                    ? `The evaluation window ended on ${data.form.closeDate}.`
+                    : data.feedbackState === 'closed'
+                    ? 'This evaluation form is closed to submissions.'
+                    : 'No evaluation form is currently open for your class and semester.'}
                 </p>
                 <div className="mt-5">
                   <Link
@@ -365,9 +371,17 @@ export function StudentFeedbackPage() {
                                 <p className="text-sm font-semibold truncate">
                                   {sub.subjectCode} · {sub.subjectName}
                                 </p>
-                                <p className="text-xs text-slate-600 truncate mt-0.5">
-                                  {sub.teacherName}
-                                </p>
+                                <div className="mt-0.5 flex items-center gap-1.5">
+                                   <p className="min-w-0 truncate text-xs text-slate-600">{sub.teacherName}</p>
+                                  {sub.batch && (
+                                    <span className="shrink-0 border border-violet-600 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-800">
+                                      {sub.batch}
+                                    </span>
+                                  )}
+                                  <span className="shrink-0 border border-[#0B6E79] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#08545D]">
+                                    {sub.teachingMode}
+                                  </span>
+                                </div>
                               </div>
                               <span
                                 className={`px-2 py-1 text-xs font-semibold tabular-nums border shrink-0 whitespace-nowrap ${
@@ -416,10 +430,20 @@ export function StudentFeedbackPage() {
                             <h2 className="font-heading text-xl sm:text-2xl font-bold text-[#0F1B2D] mt-1">
                               {currentSubject.subjectName}
                             </h2>
-                            <p className="text-sm text-slate-700 mt-1">
-                              Faculty: <strong className="text-[#0F1B2D]">{currentSubject.teacherName}</strong>{' '}
-                              <span className="text-slate-500">({currentSubject.teacherDesignation})</span>
-                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                               <p>
+                                 Faculty: <strong className="text-[#0F1B2D]">{currentSubject.teacherName}</strong>{' '}
+                                 <span className="text-slate-500">({currentSubject.teacherDesignation})</span>
+                               </p>
+                              {currentSubject.batch && (
+                                <span className="border border-violet-600 bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-800">
+                                  {currentSubject.batch}
+                                </span>
+                              )}
+                              <span className="border border-[#0B6E79] bg-[#E6F2F3] px-2 py-0.5 text-xs font-semibold text-[#08545D]">
+                                {currentSubject.teachingMode}
+                              </span>
+                            </div>
                           </div>
                           <span className="px-3 py-1.5 border border-slate-300 bg-[#EDF1F5] text-xs font-semibold text-[#0F1B2D] tabular-nums whitespace-nowrap">
                             {getSubjectAnsweredCount(currentSubject.assignmentId)}/{questions.length} answered
@@ -596,10 +620,18 @@ export function StudentFeedbackPage() {
                               >
                                 <div className="min-w-0">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <h3 className="font-heading text-base font-semibold text-[#0F1B2D]">
-                                      {sub.teacherName}
-                                    </h3>
-                                    <span
+                                      <h3 className="font-heading text-base font-semibold text-[#0F1B2D]">
+                                        {sub.teacherName}
+                                      </h3>
+                                     {sub.batch && (
+                                       <span className="border border-violet-600 bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-800">
+                                         {sub.batch}
+                                       </span>
+                                     )}
+                                     <span className="border border-[#0B6E79] bg-[#E6F2F3] px-2 py-0.5 text-xs font-semibold text-[#08545D]">
+                                       {sub.teachingMode}
+                                     </span>
+                                     <span
                                       className={`px-2 py-0.5 text-xs font-semibold tabular-nums border ${
                                         complete
                                           ? 'border-emerald-700 bg-emerald-50 text-emerald-900'

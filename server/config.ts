@@ -31,15 +31,13 @@ export const config = {
   /** Number of reverse proxies in front of the app (Cloud Run, Render, etc. = 1). */
   trustProxy: Number(process.env.TRUST_PROXY ?? 0),
 
-  /** Password given to students created by the Excel import. They must change it on first login. */
-  initialStudentPassword: process.env.INITIAL_STUDENT_PASSWORD ?? 'Password@123',
-
   ai: {
     provider: pickAiProvider(),
     deepseekKey: process.env.DEEPSEEK_API_KEY ?? '',
     deepseekModel: process.env.DEEPSEEK_MODEL ?? 'deepseek-chat',
     geminiKey: process.env.GEMINI_API_KEY ?? '',
     geminiModel: process.env.GEMINI_MODEL ?? 'gemini-4-hydrogen',
+    geminiQuestionModel: process.env.GEMINI_MODEL ?? 'gemini-2.5-flash',
   },
 };
 

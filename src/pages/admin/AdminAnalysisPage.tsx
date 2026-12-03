@@ -1,26 +1,34 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
-import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 import {
-  Download,
   EyeOff,
   FileSpreadsheet,
   FileText,
   MessageSquare,
 } from 'lucide-react';
+import { MIN_RESPONSES_TO_SHOW } from '../../../shared/analysisPrivacy';
 import { api } from '../../services/api';
+import { downloadAnalysisExcel, downloadAnalysisPdf } from '../../services/feedbackExports';
 import {
   AdminUser,
+  AnalysisFilters,
   AnalysisReportPayload,
   CLASS_LEVELS,
   ClassLevel,
 } from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
+import { TeacherAnalysisList } from './TeacherAnalysisList';
+
+const analysisTabs = [
+  { id: 'overall', label: 'Overall Tab' },
+  { id: 'class', label: 'Class Tab (FY–PG-II)' },
+  { id: 'teachers', label: 'Teachers' },
+] as const;
+const defaultAcademicYear = '2026-27';
 
 export function AdminAnalysisPage() {
   const { adminUser } = useOutletContext<{ adminUser: Omit<AdminUser, 'password'> }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [filterOptions, setFilterOptions] = useState<{
     academicYears: string[];
     courses: string[];
@@ -34,181 +42,119 @@ export function AdminAnalysisPage() {
   });
 
   const isHod = adminUser.role === 'hod';
-  const [activeTab, setActiveTab] = useState<'class' | 'overall'>('overall');
+  const activeTab = analysisTabs.find((tab) => tab.id === searchParams.get('tab'))?.id ?? 'overall';
+  const isTeacherTab = activeTab === 'teachers';
   const [selectedLevel, setSelectedLevel] = useState<ClassLevel>('SY');
-  const [academicYear, setAcademicYear] = useState<string>('2026-27');
-  const [semester, setSemester] = useState<string>('ALL');
+  const preferredYear = filterOptions.academicYears.includes(defaultAcademicYear)
+    ? defaultAcademicYear
+    : filterOptions.academicYears[0] ?? defaultAcademicYear;
+  const academicYear = searchParams.get('academicYear') || preferredYear;
+  const semester = searchParams.get('semester') || 'ALL';
+  const academicYears = academicYear === 'ALL' || filterOptions.academicYears.includes(academicYear)
+    ? filterOptions.academicYears
+    : [academicYear, ...filterOptions.academicYears];
+  const semesters = semester === 'ALL' || filterOptions.semesters.includes(semester)
+    ? filterOptions.semesters
+    : [semester, ...filterOptions.semesters];
   const [course, setCourse] = useState<string>(
     isHod && adminUser.course ? adminUser.course : 'ALL'
   );
 
-  const [report, setReport] = useState<AnalysisReportPayload | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState<{ key: string; report: AnalysisReportPayload | null; error: string | null } | null>(null);
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(null);
-
-  const loadReport = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.getAnalysisReport(
-        {
-          academicYear,
-          level: activeTab === 'class' ? selectedLevel : 'ALL',
-          semester,
-          course: isHod && adminUser.course ? adminUser.course : course,
-        },
-        adminUser
-      );
-      setReport(data);
-      setSelectedTeacherId(data.teacherRankings[0]?.teacherId ?? null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to generate analysis report.');
-    } finally {
-      setLoading(false);
-    }
-  }, [academicYear, activeTab, selectedLevel, semester, course, adminUser, isHod]);
+  const [exporting, setExporting] = useState<'pdf' | 'xlsx' | null>(null);
+  const [exportError, setExportError] = useState<{ key: string; message: string } | null>(null);
+  const level = activeTab === 'class' ? selectedLevel : 'ALL';
+  const effectiveCourse = isHod && adminUser.course ? adminUser.course : course;
+  const reportKey = JSON.stringify([academicYear, semester, level, effectiveCourse, adminUser.id, adminUser.role, retry]);
+  const current = result?.key === reportKey ? result : null;
+  const report = current?.report ?? null;
+  const error = current?.error ?? null;
+  const loading = current === null;
+  const canExport = Boolean(report?.teacherRankings.length);
+  const filters = useMemo<AnalysisFilters>(() => ({ academicYear, semester, level, course: effectiveCourse }),
+    [academicYear, semester, level, effectiveCourse]);
 
   useEffect(() => {
-    loadReport();
-  }, [loadReport]);
+    if (isTeacherTab) return;
+    let active = true;
+    api.getAnalysisReport(filters, adminUser)
+      .then((data) => {
+        if (!active) return;
+        setResult({ key: reportKey, report: data, error: null });
+        setSelectedTeacherId(data.teacherRankings[0]?.teacherId ?? null);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setResult({
+          key: reportKey,
+          report: null,
+          error: err instanceof Error ? err.message : 'Unable to generate analysis report.',
+        });
+      });
+    return () => { active = false; };
+  }, [filters, adminUser, isTeacherTab, reportKey]);
 
   // Drop-down values come from the server (an HOD only receives their own course).
   useEffect(() => {
-    api
-      .getFilterOptions()
+    let active = true;
+    api.getFilterOptions()
       .then((options) => {
-        setFilterOptions(options);
-        setAcademicYear((current) =>
-          options.academicYears.length > 0 && !options.academicYears.includes(current)
-            ? options.academicYears[0]
-            : current
-        );
+        if (active) setFilterOptions(options);
       })
       .catch(() => undefined);
+    return () => { active = false; };
   }, []);
 
-  function handleExportExcel() {
-    if (!report) return;
-    const wb = XLSX.utils.book_new();
-
-    const summarySheet = XLSX.utils.json_to_sheet([
-      {
-        AcademicYear: academicYear,
-        View: activeTab === 'class' ? `Class (${selectedLevel})` : 'Overall',
-        Course: isHod && adminUser.course ? adminUser.course : course,
-        Semester: semester,
-        TotalResponses: report.summary.totalResponses,
-        TotalEligible: report.summary.totalEligible,
-        ResponseRatePercent: report.summary.responseRate,
-        OverallAverageOutOf5: report.summary.overallAverage,
-        TeachersShown: report.summary.visibleTeachersCount,
-        TeachersHiddenUnder5Responses: report.summary.hiddenTeachersCount,
-      },
-    ]);
-    XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
-
-    const rankingsSheet = XLSX.utils.json_to_sheet(
-      report.teacherRankings.map((t, idx) => ({
-        Rank: idx + 1,
-        TeacherName: t.teacherName,
-        Department: t.department,
-        SubjectCode: t.subjectCode,
-        SubjectName: t.subjectName,
-        Class: t.className,
-        Semester: t.semester,
-        Responses: t.responseCount,
-        AverageScore: t.averageScore,
-      }))
-    );
-    XLSX.utils.book_append_sheet(wb, rankingsSheet, 'Teacher Rankings');
-
-    const categoriesSheet = XLSX.utils.json_to_sheet(
-      report.categoryAverages.map((c) => ({
-        Category: c.category,
-        AverageOutOf5: c.average,
-      }))
-    );
-    XLSX.utils.book_append_sheet(wb, categoriesSheet, 'Category Averages');
-
-    const distSheet = XLSX.utils.json_to_sheet(
-      report.ratingDistribution.map((d) => ({
-        Rating: d.rating,
-        Label: d.label,
-        Count: d.count,
-        Percent: d.percent,
-      }))
-    );
-    XLSX.utils.book_append_sheet(wb, distSheet, 'Rating Distribution');
-
-    XLSX.writeFile(wb, `SIES_Evaluation_Analysis_${academicYear}.xlsx`);
+  function updateView(params: Record<string, string>) {
+    const next = new URLSearchParams(searchParams);
+    Object.entries(params).forEach(([key, value]) => next.set(key, value));
+    setSearchParams(next, { replace: true });
   }
 
-  function handleExportPDF() {
-    if (!report) return;
-    const doc = new jsPDF();
-    const effectiveCourse = isHod && adminUser.course ? adminUser.course : course;
-
-    doc.setFillColor(15, 27, 45);
-    doc.rect(0, 0, 210, 28, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFontSize(15);
-    doc.text('SIES Teacher Evaluation System — Analysis Report', 14, 13);
-    doc.setFontSize(9);
-    doc.text(
-      `Year: ${academicYear}  |  View: ${
-        activeTab === 'class' ? `Class ${selectedLevel}` : 'Overall'
-      }  |  Course: ${effectiveCourse}  |  Semester: ${semester}`,
-      14,
-      21
-    );
-
-    doc.setTextColor(15, 27, 45);
-    doc.setFontSize(10);
-    doc.text(
-      `Overall Average: ${report.summary.overallAverage.toFixed(2)} / 5.00   |   Response Rate: ${
-        report.summary.responseRate
-      }% (${report.summary.totalResponses}/${report.summary.totalEligible})   |   Note: Teachers with <5 responses hidden`,
-      14,
-      37
-    );
-
-    autoTable(doc, {
-      startY: 43,
-      head: [['Rank', 'Teacher', 'Subject', 'Class', 'Responses', 'Avg (/5)']],
-      body: report.teacherRankings.map((t, idx) => [
-        String(idx + 1),
-        t.teacherName,
-        `${t.subjectCode} ${t.subjectName}`,
-        t.className,
-        String(t.responseCount),
-        t.averageScore.toFixed(2),
-      ]),
-      headStyles: { fillColor: [11, 110, 121] },
-      styles: { fontSize: 8.5 },
-    });
-
-    const afterRankingsY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 120;
-    autoTable(doc, {
-      startY: afterRankingsY + 10,
-      head: [['Evaluation Category', 'Average Score (/5)']],
-      body: report.categoryAverages.map((c) => [c.category, c.average.toFixed(2)]),
-      headStyles: { fillColor: [15, 27, 45] },
-      styles: { fontSize: 9 },
-    });
-
-    doc.save(`SIES_Evaluation_Analysis_${academicYear}.pdf`);
+  function handleTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    const tabCount = analysisTabs.length;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = (index + tabCount - 1) % tabCount; break;
+      case 'ArrowRight': next = (index + 1) % tabCount; break;
+      case 'Home': next = 0; break;
+      case 'End': next = tabCount - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    const tab = analysisTabs[next].id;
+    event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`#analysis-tab-${tab}`)?.focus();
+    updateView({ tab });
   }
 
-  const selectedTeacherComments = useMemo(() => {
+  async function handleExport(format: 'pdf' | 'xlsx') {
+    if (!canExport || exporting !== null) return;
+    setExporting(format);
+    setExportError(null);
+    try {
+      const latest = await api.getAnalysisReport(filters, adminUser);
+      if (format === 'pdf') downloadAnalysisPdf(latest);
+      else downloadAnalysisExcel(latest);
+    } catch (err) {
+      setExportError({ key: reportKey, message: err instanceof Error ? err.message : 'Unable to export the analysis.' });
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  const selectedTeacher = useMemo(() => {
     if (!report || !selectedTeacherId) return null;
     return report.teacherRankings.find((t) => t.teacherId === selectedTeacherId) ?? null;
   }, [report, selectedTeacherId]);
+  const selectedTeacherComments = selectedTeacherId ? report?.teacherComments[selectedTeacherId] ?? [] : [];
 
   const maxDistCount = useMemo(() => {
     if (!report) return 1;
-    return Math.max(1, ...report.ratingDistribution.map((d) => d.count));
+    return Math.max(1, ...report.ratingDistribution.map((d) => d.count ?? 0));
   }, [report]);
+  const panelProps = { id: 'analysis-results', role: 'tabpanel', 'aria-labelledby': `analysis-tab-${activeTab}` };
 
   return (
     <div className="space-y-6">
@@ -220,64 +166,63 @@ export function AdminAnalysisPage() {
           </h1>
           <p className="text-sm text-slate-600 mt-1">
             {isHod
-              ? `Department-scoped faculty performance analytics for ${adminUser.course}.`
+              ? `Department-scoped faculty performance analytics for ${report?.scope.course ?? adminUser.course}.`
               : 'Institution-wide teacher performance, category breakdowns, and participation metrics.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={!report || report.teacherRankings.length === 0}
-            onClick={handleExportExcel}
-            className="min-h-[44px] px-4 py-2 border border-slate-400 bg-white hover:bg-slate-50 disabled:opacity-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-[#0B6E79]" aria-hidden="true" />
-            <span>Export Excel</span>
-          </button>
+        {!isTeacherTab && (
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0 print:hidden">
+            <button
+              type="button"
+              disabled={!canExport || exporting !== null}
+              onClick={() => handleExport('xlsx')}
+              className="min-h-[44px] px-4 py-2 border border-slate-400 bg-white hover:bg-slate-50 disabled:opacity-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-[#0B6E79]" aria-hidden="true" />
+              <span>{exporting === 'xlsx' ? 'Preparing Excel…' : 'Export Excel'}</span>
+            </button>
 
-          <button
-            type="button"
-            disabled={!report || report.teacherRankings.length === 0}
-            onClick={handleExportPDF}
-            className="min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-          >
-            <FileText className="w-4 h-4" aria-hidden="true" />
-            <span>Export PDF</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              disabled={!canExport || exporting !== null}
+              onClick={() => handleExport('pdf')}
+              className="min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
+            >
+              <FileText className="w-4 h-4" aria-hidden="true" />
+              <span>{exporting === 'pdf' ? 'Preparing PDF…' : 'Export PDF'}</span>
+            </button>
+          </div>
+        )}
       </div>
+      {!isTeacherTab && exportError?.key === reportKey && (
+        <p role="alert" className="border border-red-300 bg-white p-3 text-sm text-red-800 print:hidden">
+          {exportError.message}
+        </p>
+      )}
 
-      {/* Tabs: Overall vs Class (FY, SY, TY, PG-I, PG-II) + Filters */}
+      {/* Analysis tabs and filters */}
       <section aria-label="Analysis scope and filters" className="bg-white border border-slate-300 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-          <div role="tablist" aria-label="Analysis view level" className="inline-flex border border-slate-300 bg-[#EDF1F5] p-1">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'overall'}
-              onClick={() => setActiveTab('overall')}
-              className={`min-h-[44px] px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${
-                activeTab === 'overall'
-                  ? 'bg-[#0F1B2D] text-white'
-                  : 'text-[#0F1B2D] hover:bg-white'
-              }`}
-            >
-              Overall Tab
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'class'}
-              onClick={() => setActiveTab('class')}
-              className={`min-h-[44px] px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${
-                activeTab === 'class'
-                  ? 'bg-[#0F1B2D] text-white'
-                  : 'text-[#0F1B2D] hover:bg-white'
-              }`}
-            >
-              Class Tab (FY–PG-II)
-            </button>
+          <div role="tablist" aria-label="Analysis view" className="flex flex-wrap items-center border border-slate-300 bg-[#EDF1F5] p-1">
+            {analysisTabs.map(({ id, label }, index) => (
+              <button
+                key={id}
+                id={`analysis-tab-${id}`}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === id}
+                aria-controls="analysis-results"
+                tabIndex={activeTab === id ? 0 : -1}
+                onClick={() => updateView({ tab: id })}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
+                className={`min-h-[44px] px-3 sm:px-4 py-2 text-sm font-medium transition-colors cursor-pointer ${
+                  activeTab === id ? 'bg-[#0F1B2D] text-white' : 'text-[#0F1B2D] hover:bg-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
 
           {activeTab === 'class' && (
@@ -301,7 +246,7 @@ export function AdminAnalysisPage() {
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className={`grid grid-cols-1 gap-4 ${isTeacherTab ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
           <div>
             <label htmlFor="ana-year" className="block text-xs font-medium text-slate-700 mb-1">
               Academic Year
@@ -309,13 +254,12 @@ export function AdminAnalysisPage() {
             <select
               id="ana-year"
               value={academicYear}
-              onChange={(e) => setAcademicYear(e.target.value)}
+              onChange={(e) => updateView({ academicYear: e.target.value })}
               className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
             >
-              {filterOptions.academicYears.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
+              {(isTeacherTab || academicYear === 'ALL') && <option value="ALL">All Academic Years</option>}
+              {academicYears.map((y) => (
+                <option key={y} value={y}>{y}</option>
               ))}
             </select>
           </div>
@@ -327,11 +271,11 @@ export function AdminAnalysisPage() {
             <select
               id="ana-sem"
               value={semester}
-              onChange={(e) => setSemester(e.target.value)}
+              onChange={(e) => updateView({ semester: e.target.value })}
               className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
             >
               <option value="ALL">All Semesters</option>
-              {filterOptions.semesters.map((s) => (
+              {semesters.map((s) => (
                 <option key={s} value={s}>
                   {s}
                 </option>
@@ -339,33 +283,48 @@ export function AdminAnalysisPage() {
             </select>
           </div>
 
-          <div>
-            <label htmlFor="ana-course" className="block text-xs font-medium text-slate-700 mb-1">
-              Course {isHod ? '(Locked to HOD Scope)' : ''}
-            </label>
-            <select
-              id="ana-course"
-              disabled={isHod}
-              value={isHod && adminUser.course ? adminUser.course : course}
-              onChange={(e) => setCourse(e.target.value)}
-              className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D] disabled:bg-[#EDF1F5] disabled:text-slate-700"
-            >
-              {!isHod && <option value="ALL">All Courses</option>}
-              {filterOptions.courses.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!isTeacherTab && (
+            <div>
+              <label htmlFor="ana-course" className="block text-xs font-medium text-slate-700 mb-1">
+                Course {isHod ? '(Locked to HOD Scope)' : ''}
+              </label>
+              <select
+                id="ana-course"
+                disabled={isHod}
+                value={effectiveCourse}
+                onChange={(e) => setCourse(e.target.value)}
+                className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D] disabled:bg-[#EDF1F5] disabled:text-slate-700"
+              >
+                {!isHod && <option value="ALL">All Courses</option>}
+                {filterOptions.courses.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
       </section>
 
-      {loading && <LoadingState label="Computing faculty analytics..." rows={5} />}
-      {!loading && error && <ErrorState message={error} onRetry={loadReport} />}
+      {isTeacherTab && (
+        <div {...panelProps}>
+          <TeacherAnalysisList
+            key={JSON.stringify([adminUser.id, adminUser.role, adminUser.course])}
+            academicYear={academicYear}
+            semester={semester}
+          />
+        </div>
+      )}
+      {!isTeacherTab && loading && (
+        <div {...panelProps}><LoadingState label="Computing faculty analytics..." rows={5} /></div>
+      )}
+      {!isTeacherTab && error !== null && (
+        <div {...panelProps}><ErrorState headingLevel={2} message={error} onRetry={() => setRetry((n) => n + 1)} /></div>
+      )}
 
-      {!loading && !error && report && (
-        <>
+      {!isTeacherTab && report && (
+        <div {...panelProps} className="space-y-6">
           {/* Privacy Threshold Notice (< 5 responses hidden) */}
           {report.summary.hiddenTeachersCount > 0 && (
             <div
@@ -376,13 +335,11 @@ export function AdminAnalysisPage() {
               <div>
                 <p className="font-semibold">
                   Anonymity Rule Active: {report.summary.hiddenTeachersCount} teacher evaluation
-                  {report.summary.hiddenTeachersCount === 1 ? '' : 's'} with fewer than 5 responses hidden
+                  {report.summary.hiddenTeachersCount === 1 ? '' : 's'} with fewer than {MIN_RESPONSES_TO_SHOW} responses hidden
                 </p>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  To protect student confidentiality, faculty with fewer than 5 submitted evaluations are
-                  excluded from rankings, averages, and exports ({report.hiddenTeachersNotice
-                    .map((h) => `${h.subjectName}: ${h.responseCount} responses`)
-                    .join(' · ')}).
+                  To protect student confidentiality, faculty with fewer than {MIN_RESPONSES_TO_SHOW} submitted evaluations are
+                  excluded from rankings, averages, and exports.
                 </p>
               </div>
             </div>
@@ -390,12 +347,12 @@ export function AdminAnalysisPage() {
 
           {report.teacherRankings.length === 0 ? (
             <EmptyState
+              headingLevel={2}
               title="No Publishable Evaluation Data"
-              description="No teachers in the selected filters currently meet the minimum threshold of 5 responses."
+              description={`No teachers in the selected filters currently meet the minimum threshold of ${MIN_RESPONSES_TO_SHOW} responses.`}
               actionLabel="Reset Filters"
               onAction={() => {
-                setActiveTab('overall');
-                setSemester('ALL');
+                updateView({ tab: 'overall', semester: 'ALL' });
                 if (!isHod) setCourse('ALL');
               }}
             />
@@ -406,7 +363,7 @@ export function AdminAnalysisPage() {
                 <div className="bg-white border border-slate-300 p-5">
                   <p className="text-xs text-slate-600 uppercase font-medium">Overall Mean Score</p>
                   <p className="font-heading text-3xl font-bold text-[#0B6E79] tabular-nums mt-1.5">
-                    {report.summary.overallAverage.toFixed(2)}{' '}
+                     {report.summary.overallAverage?.toFixed(2) ?? '—'}{' '}
                     <span className="text-base font-normal text-slate-500">/ 5.00</span>
                   </p>
                 </div>
@@ -414,10 +371,12 @@ export function AdminAnalysisPage() {
                 <div className="bg-white border border-slate-300 p-5">
                   <p className="text-xs text-slate-600 uppercase font-medium">Response Rate</p>
                   <p className="font-heading text-3xl font-bold text-[#0F1B2D] tabular-nums mt-1.5">
-                    {report.summary.responseRate}%
+                     {report.summary.responseRate === null ? '—' : `${report.summary.responseRate}%`}
                   </p>
                   <p className="text-xs text-slate-500 tabular-nums mt-0.5">
-                    {report.summary.totalResponses} of {report.summary.totalEligible} eligible students
+                     {report.summary.responseRate === null
+                       ? 'Not enough responses to show a rate'
+                       : `${report.summary.totalResponses} of ${report.summary.totalEligible} eligible students`}
                   </p>
                 </div>
 
@@ -426,11 +385,11 @@ export function AdminAnalysisPage() {
                   <p className="font-heading text-3xl font-bold text-[#0F1B2D] tabular-nums mt-1.5">
                     {report.summary.visibleTeachersCount}
                   </p>
-                  <p className="text-xs text-slate-500 mt-0.5">Meeting ≥ 5 response threshold</p>
+                  <p className="text-xs text-slate-500 mt-0.5">Meeting ≥ {MIN_RESPONSES_TO_SHOW} response threshold</p>
                 </div>
 
                 <div className="bg-white border border-slate-300 p-5">
-                  <p className="text-xs text-slate-600 uppercase font-medium">Hidden (&lt; 5 Resp.)</p>
+                  <p className="text-xs text-slate-600 uppercase font-medium">{`Hidden (< ${MIN_RESPONSES_TO_SHOW} Resp.)`}</p>
                   <p className="font-heading text-3xl font-bold text-slate-700 tabular-nums mt-1.5">
                     {report.summary.hiddenTeachersCount}
                   </p>
@@ -443,7 +402,7 @@ export function AdminAnalysisPage() {
                 {/* Chart 1: Teacher Ranking Bar Chart */}
                 <section
                   aria-labelledby="chart-ranking-heading"
-                  className="xl:col-span-7 bg-white border border-slate-300 p-5 sm:p-6"
+                  className="xl:col-span-7 bg-white border border-slate-300 p-5 sm:p-6 print:hidden"
                 >
                   <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-200">
                     <div>
@@ -451,7 +410,7 @@ export function AdminAnalysisPage() {
                         Teacher Ranking Bar Chart
                       </h2>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Mean score out of 5.00 (teachers with ≥ 5 responses only)
+                         Mean score out of 5.00 (teachers with ≥ {MIN_RESPONSES_TO_SHOW} responses only)
                       </p>
                     </div>
                   </div>
@@ -462,7 +421,7 @@ export function AdminAnalysisPage() {
                       const isSelected = selectedTeacherId === item.teacherId;
                       return (
                         <button
-                          key={`${item.teacherId}-${item.subjectCode}-${item.className}`}
+                          key={item.assignmentId}
                           type="button"
                           onClick={() => setSelectedTeacherId(item.teacherId)}
                           className={`w-full text-left p-2.5 border transition-colors cursor-pointer ${
@@ -487,8 +446,13 @@ export function AdminAnalysisPage() {
                             />
                           </div>
                           <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-600 mt-1">
-                            <span>
-                              {item.subjectCode} · {item.subjectName} ({item.className})
+                            <span className="inline-flex flex-wrap items-center gap-1.5">
+                              <span>
+                                {item.subjectCode} · {item.subjectName} ({item.className})
+                              </span>
+                              <span className="border border-[#0B6E79] bg-[#E6F2F3] px-1.5 py-0.5 text-[11px] font-semibold text-[#08545D]">
+                                {item.teachingMode}
+                              </span>
                             </span>
                             <span className="tabular-nums font-medium">n = {item.responseCount} responses</span>
                           </div>
@@ -547,7 +511,7 @@ export function AdminAnalysisPage() {
                         .slice()
                         .reverse()
                         .map((d) => {
-                          const w = Math.round((d.count / maxDistCount) * 100);
+                          const w = Math.round(((d.count ?? 0) / maxDistCount) * 100);
                           return (
                             <div key={d.rating} className="grid grid-cols-12 items-center gap-2 text-xs">
                               <span className="col-span-4 font-medium text-[#0F1B2D] truncate">
@@ -557,7 +521,7 @@ export function AdminAnalysisPage() {
                                 <div className="h-full bg-[#0B6E79]" style={{ width: `${w}%` }} />
                               </div>
                               <span className="col-span-3 text-right font-mono tabular-nums text-slate-700">
-                                {d.percent}% ({d.count})
+                                 {d.count === null ? `Hidden (<${MIN_RESPONSES_TO_SHOW})` : `${d.percent}% (${d.count})`}
                               </span>
                             </div>
                           );
@@ -579,19 +543,22 @@ export function AdminAnalysisPage() {
                   <p className="text-xs text-slate-600 mt-0.5 pb-4 border-b border-slate-200">
                     Submissions vs eligible students per active class form
                   </p>
+                  {report.classResponseRates.length === 0 && (
+                    <p className="text-sm text-slate-600 pt-4">No classes have enough submissions to show a response rate.</p>
+                  )}
                   <div className="mt-4 space-y-4">
                     {report.classResponseRates.map((cr) => (
-                      <div key={`${cr.classId}-${cr.semester}`}>
+                      <div key={`${cr.classId}-${cr.academicYear}-${cr.semester}`}>
                         <div className="flex flex-wrap justify-between gap-2 text-xs sm:text-sm mb-1.5">
                           <span className="font-medium text-[#0F1B2D]">
                             {cr.className} · {cr.semester}
                           </span>
                           <span className="font-mono tabular-nums text-slate-700">
-                            {cr.submitted}/{cr.eligible} ({cr.rate}%)
+                            {cr.rate === null ? 'Rate hidden' : `${cr.submitted}/${cr.eligible} (${cr.rate}%)`}
                           </span>
                         </div>
                         <div className="h-3.5 w-full bg-[#EDF1F5] border border-slate-300">
-                          <div className="h-full bg-[#0B6E79]" style={{ width: `${cr.rate}%` }} />
+                          <div className="h-full bg-[#0B6E79]" style={{ width: `${cr.rate ?? 0}%` }} />
                         </div>
                       </div>
                     ))}
@@ -601,7 +568,7 @@ export function AdminAnalysisPage() {
                 {/* Qualitative Comments for Selected Teacher */}
                 <section
                   aria-labelledby="comments-heading"
-                  className="xl:col-span-5 bg-white border border-slate-300 p-5 sm:p-6"
+                  className="xl:col-span-5 bg-white border border-slate-300 p-5 sm:p-6 print:hidden"
                 >
                   <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-200">
                     <div>
@@ -610,28 +577,26 @@ export function AdminAnalysisPage() {
                         <span>Student Remarks</span>
                       </h2>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        {selectedTeacherComments
-                          ? `${selectedTeacherComments.teacherName} (${selectedTeacherComments.subjectCode})`
-                          : 'Select a teacher in the ranking chart'}
+                        {selectedTeacher?.teacherName ?? 'Select a teacher in the ranking chart'}
+                      </p>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Comments are shown without dates or class details to protect anonymity.
                       </p>
                     </div>
                   </div>
 
-                  {!selectedTeacherComments || selectedTeacherComments.comments.length === 0 ? (
+                  {selectedTeacherComments.length === 0 ? (
                     <p className="text-sm text-slate-600 py-6">
                       No written student comments recorded for this faculty selection.
                     </p>
                   ) : (
                     <ul className="mt-4 space-y-3">
-                      {selectedTeacherComments.comments.map((c, idx) => (
+                      {selectedTeacherComments.map((c, idx) => (
                         <li
-                          key={idx}
+                          key={c.id ?? idx}
                           className="p-3.5 bg-[#EDF1F5] border border-slate-200 text-sm text-[#0F1B2D]"
                         >
                           <p>&ldquo;{c.text}&rdquo;</p>
-                          <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-                            Submitted {new Date(c.submittedAt).toLocaleDateString()}
-                          </p>
                         </li>
                       ))}
                     </ul>
@@ -640,7 +605,7 @@ export function AdminAnalysisPage() {
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

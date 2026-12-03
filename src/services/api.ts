@@ -8,14 +8,29 @@ import {
   EvaluationQuestion,
   FeedbackDraft,
   FormStatus,
+  GenerateQuestionsRequest,
+  StaffSession,
+  StaffTeacherAiReport,
   StudentDashboardPayload,
   StudentImportRow,
   StudentRecord,
   Subject,
   SubmittedFeedbackEntry,
   Teacher,
+  TeacherAiReport,
+  TeacherAiReportContent,
+  TeacherAnalysisFilters,
+  TeacherAnalysisListItem,
+  TeacherReportPayload,
+  TeacherWithLogin,
+  TeachingMode,
   TeachingAssignment,
 } from '../types';
+import {
+  isValidRollNumber,
+  normalizeRollNumber,
+  ROLL_NUMBER_ERROR_MESSAGE,
+} from '../../shared/rollNumber';
 
 export const API_ENDPOINTS = {
   studentLogin: '/api/auth/student/login',
@@ -25,6 +40,8 @@ export const API_ENDPOINTS = {
   studentSubmitFeedback: (formId: string) => `/api/student/feedback/${formId}/submit`,
   adminLogin: '/api/auth/admin/login',
   adminLogout: '/api/auth/admin/logout',
+  staffSession: '/api/auth/admin/session',
+  staffChangePassword: '/api/auth/admin/change-password',
   adminOverview: '/api/admin/overview',
   classes: '/api/admin/classes',
   classById: (id: string) => `/api/admin/classes/${id}`,
@@ -32,16 +49,41 @@ export const API_ENDPOINTS = {
   subjectById: (id: string) => `/api/admin/subjects/${id}`,
   teachers: '/api/admin/teachers',
   teacherById: (id: string) => `/api/admin/teachers/${id}`,
+  teacherCreateLogin: (id: string) => `/api/admin/teachers/${id}/create-login`,
+  teacherResetLoginPassword: (id: string) => `/api/admin/teachers/${id}/reset-login-password`,
+  teacherLoginStatus: (id: string) => `/api/admin/teachers/${id}/login-status`,
   assignments: '/api/admin/assignments',
   assignmentById: (id: string) => `/api/admin/assignments/${id}`,
   students: '/api/admin/students',
   studentsImport: '/api/admin/students/import',
+  studentResetPassword: (id: string) => `/api/admin/students/${id}/reset-password`,
   forms: '/api/admin/forms',
   formStatus: (id: string) => `/api/admin/forms/${id}/status`,
   aiGenerateQuestions: '/api/ai/generate-questions',
   analysis: '/api/admin/analysis',
   analysisFilters: '/api/admin/analysis/filters',
+  analysisTeachers: '/api/admin/analysis/teachers',
+  analysisTeacher: (id: string) => `/api/admin/analysis/teachers/${encodeURIComponent(id)}`,
+  analysisTeacherAiReport: (id: string) => `/api/admin/analysis/teachers/${encodeURIComponent(id)}/ai-report`,
+  releasedTeacherAiReport: '/api/teacher/ai-report',
+  commentById: (id: string) => `/api/admin/comments/${encodeURIComponent(id)}`,
 } as const;
+
+export interface ImportedStudentCredential {
+  rollNumber: string;
+  name: string;
+  className: string;
+  semester: string;
+  batch: string | null;
+  attendancePercent: number;
+  tempPassword: string;
+  minAttendance: number | null;
+}
+
+export interface TeacherLoginCredentials {
+  email: string;
+  tempPassword: string;
+}
 
 // The login itself is an HttpOnly cookie that the server sets. These two keys only remember the
 // signed-in person's profile so pages can show the name instantly. They hold no password or token.
@@ -65,7 +107,8 @@ function sendLogout(url: string) {
 
 /** The server says the login has expired: forget the profile and go back to the right login page. */
 function handleExpiredSession(url: string) {
-  const staff = url.startsWith('/api/admin') || url.startsWith('/api/ai');
+  const staff = url.startsWith('/api/admin') || url.startsWith('/api/ai') ||
+    url.startsWith('/api/auth/admin/') || url.startsWith('/api/teacher/');
   const loginPath = staff ? '/admin/login' : '/login';
   if (staff) setAdminSession(null);
   else setStudentSession(null);
@@ -91,7 +134,9 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 
   if (!res.ok) {
     // A wrong password on the login screens is also a 401, so only react to it elsewhere.
-    if (res.status === 401 && !url.startsWith('/api/auth/')) handleExpiredSession(url);
+    const protectedRequest = !url.startsWith('/api/auth/')
+      || url === API_ENDPOINTS.staffSession || url === API_ENDPOINTS.staffChangePassword;
+    if (res.status === 401 && protectedRequest) handleExpiredSession(url);
     throw new ApiError(data?.error ?? 'Something went wrong. Please try again.', res.status, data?.code);
   }
   return data as T;
@@ -117,7 +162,7 @@ export function setStudentSession(student: Omit<StudentRecord, 'password'> | nul
   }
 }
 
-export function getAdminSession(): Omit<AdminUser, 'password'> | null {
+export function getAdminSession(): StaffSession | null {
   try {
     const raw = localStorage.getItem(ADMIN_SESSION_KEY);
     return raw ? JSON.parse(raw) : null;
@@ -126,10 +171,9 @@ export function getAdminSession(): Omit<AdminUser, 'password'> | null {
   }
 }
 
-export function setAdminSession(admin: Omit<AdminUser, 'password'> | null) {
+export function setAdminSession(admin: StaffSession | null) {
   if (!admin) {
     localStorage.removeItem(ADMIN_SESSION_KEY);
-    sendLogout(API_ENDPOINTS.adminLogout);
   } else {
     localStorage.setItem(ADMIN_SESSION_KEY, JSON.stringify(admin));
   }
@@ -171,10 +215,14 @@ export const api = {
     student: Omit<StudentRecord, 'password'>;
     mustChangePassword: boolean;
   }> {
+    const normalizedRollNumber = normalizeRollNumber(rollNumber);
+    if (!isValidRollNumber(normalizedRollNumber)) {
+      throw new ApiError(ROLL_NUMBER_ERROR_MESSAGE, 400, 'INVALID_ROLL_NUMBER');
+    }
     const res = await request<{ student: Omit<StudentRecord, 'password'>; mustChangePassword: boolean }>(
       'POST',
       API_ENDPOINTS.studentLogin,
-      { rollNumber, password }
+      { rollNumber: normalizedRollNumber, password }
     );
     setStudentSession(res.student);
     return res;
@@ -217,14 +265,29 @@ export const api = {
     return result;
   },
 
-  // ---------------- ADMIN & HOD ----------------
-  async adminLogin(email: string, password: string): Promise<Omit<AdminUser, 'password'>> {
-    const admin = await request<Omit<AdminUser, 'password'>>('POST', API_ENDPOINTS.adminLogin, {
+  // ---------------- STAFF ----------------
+  async adminLogin(email: string, password: string) {
+    const admin = await request<StaffSession>('POST', API_ENDPOINTS.adminLogin, {
       email,
       password,
     });
     setAdminSession(admin);
     return admin;
+  },
+
+  async staffLogout() {
+    await request('POST', API_ENDPOINTS.adminLogout);
+    setAdminSession(null);
+  },
+
+  getStaffSession() {
+    return request<StaffSession>('GET', API_ENDPOINTS.staffSession);
+  },
+
+  async changeStaffPassword(currentPassword: string, newPassword: string) {
+    const session = await request<StaffSession>('POST', API_ENDPOINTS.staffChangePassword, { currentPassword, newPassword });
+    setAdminSession(session);
+    return session;
   },
 
   getAdminOverview() {
@@ -259,7 +322,7 @@ export const api = {
   },
 
   getTeachers() {
-    return request<Teacher[]>('GET', API_ENDPOINTS.teachers);
+    return request<TeacherWithLogin[]>('GET', API_ENDPOINTS.teachers);
   },
 
   upsertTeacher(teacher: Omit<Teacher, 'id'> & { id?: string }) {
@@ -267,6 +330,18 @@ export const api = {
     return id
       ? request<Teacher>('PUT', API_ENDPOINTS.teacherById(id), body)
       : request<Teacher>('POST', API_ENDPOINTS.teachers, body);
+  },
+
+  createTeacherLogin(id: string, email: string) {
+    return request<TeacherLoginCredentials>('POST', API_ENDPOINTS.teacherCreateLogin(id), { email });
+  },
+
+  resetTeacherLoginPassword(id: string) {
+    return request<TeacherLoginCredentials>('POST', API_ENDPOINTS.teacherResetLoginPassword(id));
+  },
+
+  setTeacherLoginActive(id: string, active: boolean) {
+    return request<{ active: boolean }>('PATCH', API_ENDPOINTS.teacherLoginStatus(id), { active });
   },
 
   getAssignments() {
@@ -288,6 +363,8 @@ export const api = {
     subjectId: string;
     teacherId: string;
     academicYear: string;
+    batch?: string | null;
+    teachingMode?: TeachingMode;
     addAnother?: boolean;
   }) {
     return request<TeachingAssignment>('POST', API_ENDPOINTS.assignments, payload);
@@ -309,7 +386,16 @@ export const api = {
       importedCount: number;
       updatedCount: number;
       skipped: Array<{ rowNumber: number; errors: string[] }>;
+      warnings: Array<{ rowNumber: number; rollNumber: string; message: string }>;
+      credentials: ImportedStudentCredential[];
     }>('POST', API_ENDPOINTS.studentsImport, { rows: rows.filter((r) => r.valid) });
+  },
+
+  resetStudentPassword(id: string) {
+    return request<{ rollNumber: string; name: string; tempPassword: string }>(
+      'POST',
+      API_ENDPOINTS.studentResetPassword(id)
+    );
   },
 
   getForms() {
@@ -335,12 +421,9 @@ export const api = {
     return request<EvaluationForm>('PATCH', API_ENDPOINTS.formStatus(formId), { status });
   },
 
-  async generateQuestionsWithAI(params: {
-    className: string;
-    semester: string;
-    course: string;
-    academicYear: string;
-  }): Promise<{ questions: EvaluationQuestion[]; source: 'gemini' | 'deepseek' | 'mock' }> {
+  async generateQuestionsWithAI(
+    params: GenerateQuestionsRequest
+  ): Promise<{ questions: EvaluationQuestion[]; source: 'gemini' | 'deepseek' | 'mock' }> {
     const data = await request<{ questions: EvaluationQuestion[]; source: string }>(
       'POST',
       API_ENDPOINTS.aiGenerateQuestions,
@@ -358,6 +441,49 @@ export const api = {
     _adminUser: Omit<AdminUser, 'password'>
   ): Promise<AnalysisReportPayload> {
     return request<AnalysisReportPayload>('POST', API_ENDPOINTS.analysis, filters);
+  },
+
+  getTeacherAnalysisList(filters: TeacherAnalysisFilters) {
+    const query = new URLSearchParams(filters);
+    return request<TeacherAnalysisListItem[]>('GET', `${API_ENDPOINTS.analysisTeachers}?${query}`);
+  },
+
+  getTeacherReport(teacherId: string, filters: TeacherAnalysisFilters) {
+    const query = new URLSearchParams(filters);
+    return request<TeacherReportPayload>('GET', `${API_ENDPOINTS.analysisTeacher(teacherId)}?${query}`);
+  },
+
+  getTeacherAiReport(teacherId: string, filters: TeacherAnalysisFilters) {
+    const query = new URLSearchParams(filters);
+    return request<StaffTeacherAiReport | null>('GET', `${API_ENDPOINTS.analysisTeacherAiReport(teacherId)}?${query}`);
+  },
+
+  generateTeacherAiReport(teacherId: string, filters: TeacherAnalysisFilters, includeComments: boolean, updatedAt: string | null) {
+    return request<StaffTeacherAiReport>('POST', API_ENDPOINTS.analysisTeacherAiReport(teacherId), {
+      ...filters, includeComments, updatedAt,
+    });
+  },
+
+  editTeacherAiReport(teacherId: string, filters: TeacherAnalysisFilters, content: TeacherAiReportContent, updatedAt: string) {
+    return request<StaffTeacherAiReport>('PATCH', API_ENDPOINTS.analysisTeacherAiReport(teacherId), {
+      ...filters, content, updatedAt,
+    });
+  },
+
+  setTeacherAiReportStatus(teacherId: string, filters: TeacherAnalysisFilters, action: 'release' | 'unrelease', updatedAt: string) {
+    return request<StaffTeacherAiReport>('POST', `${API_ENDPOINTS.analysisTeacherAiReport(teacherId)}/${action}`, {
+      ...filters, updatedAt,
+    });
+  },
+
+  getReleasedTeacherAiReport(filters: TeacherAnalysisFilters) {
+    const latest = filters.academicYear === 'ALL' && filters.semester === 'ALL';
+    const query = latest ? '' : `?${new URLSearchParams(filters)}`;
+    return request<TeacherAiReport | null>('GET', `${API_ENDPOINTS.releasedTeacherAiReport}${query}`);
+  },
+
+  setCommentHidden(responseId: string, hidden: boolean) {
+    return request<{ id: string; hidden: boolean }>('PATCH', API_ENDPOINTS.commentById(responseId), { hidden });
   },
 
   getFilterOptions() {
