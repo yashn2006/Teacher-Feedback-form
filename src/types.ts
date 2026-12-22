@@ -388,6 +388,70 @@ export interface StudentImportRow {
   errors: string[];
 }
 
+export interface TeacherImportRowInput {
+  rowNumber: number;
+  teacherName: string;
+  teacherDepartment: string;
+  teacherEmail: string;
+  className: string;
+  semester: string;
+  subjectCode: string;
+  subjectName: string;
+  teachingMode: string;
+  batch: string;
+  academicYear: string;
+}
+
+export type TeacherImportEntityStatus = 'create' | 'existing' | 'duplicate_in_file' | 'error';
+
+export interface TeacherImportRowResult {
+  rowNumber: number;
+  teacherName: string;
+  teacherDepartment: string;
+  teacherEmail: string;
+  className: string;
+  semester: string;
+  subjectCode: string;
+  subjectName: string;
+  teachingMode: string;
+  batch: string | null;
+  academicYear: string;
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  teacherStatus: TeacherImportEntityStatus;
+  classStatus: TeacherImportEntityStatus;
+  subjectStatus: TeacherImportEntityStatus;
+  assignmentStatus: TeacherImportEntityStatus;
+}
+
+export interface TeacherImportSummary {
+  totalRows: number;
+  validRows: number;
+  errorRows: number;
+  warningCount: number;
+  teachers: { create: number; existing: number };
+  classes: { create: number; existing: number };
+  subjects: { create: number; existing: number };
+  assignments: { create: number; existing: number; skippedDuplicates: number };
+}
+
+export interface TeacherImportPreviewPayload {
+  summary: TeacherImportSummary;
+  rows: TeacherImportRowResult[];
+}
+
+export interface TeacherImportCommitPayload extends TeacherImportPreviewPayload {
+  created: {
+    teachers: number;
+    classes: number;
+    subjects: number;
+    assignments: number;
+  };
+  skippedAssignments: number;
+  rejected: TeacherImportRowResult[];
+}
+
 export const RATING_SCALE: Array<{ value: 1 | 2 | 3 | 4 | 5; label: string }> = [
   { value: 1, label: 'Poor' },
   { value: 2, label: 'Fair' },

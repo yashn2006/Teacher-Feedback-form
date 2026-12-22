@@ -3,6 +3,7 @@ import { Edit2, Plus, Search } from 'lucide-react';
 import { api, type TeacherLoginCredentials } from '../../services/api';
 import type { Teacher, TeacherWithLogin } from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
+import { TeacherImportPanel } from '../../components/TeacherImportPanel';
 
 type LoginAction = 'create' | 'reset' | 'toggle';
 
@@ -163,7 +164,7 @@ export function AdminTeachersPage() {
         return (
           t.name.toLowerCase().includes(q) ||
           t.employeeCode.toLowerCase().includes(q) ||
-          t.email.toLowerCase().includes(q)
+          (t.email ?? '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -197,8 +198,8 @@ export function AdminTeachersPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
-    if (!employeeCode.trim() || !name.trim() || !email.trim()) {
-      setFormError('Employee code, full name, and institutional email are required.');
+    if (!employeeCode.trim() || !name.trim()) {
+      setFormError('Employee code and full name are required.');
       return;
     }
     setSaving(true);
@@ -242,6 +243,8 @@ export function AdminTeachersPage() {
         </button>
       </div>
 
+      <TeacherImportPanel onImported={loadTeachers} />
+
       {showForm && (
         <form onSubmit={handleSubmit} className="bg-white border border-slate-300 p-5 sm:p-6 space-y-4">
           <h2 className="font-heading text-lg font-semibold text-[#0F1B2D]">
@@ -281,7 +284,7 @@ export function AdminTeachersPage() {
             </div>
             <div>
               <label htmlFor="t-email" className="block text-xs font-medium text-slate-700 mb-1">
-                Institutional Email
+                Institutional Email (optional)
               </label>
               <input
                 id="t-email"
@@ -415,7 +418,7 @@ export function AdminTeachersPage() {
                   </td>
                   <td className="py-3 px-4">
                     <p className="font-medium text-[#0F1B2D]">{t.name}</p>
-                    <p className="text-xs text-slate-500">{t.email}</p>
+                    <p className="text-xs text-slate-500">{t.email || 'No email on file'}</p>
                   </td>
                   <td className="py-3 px-4 text-slate-700">{t.department}</td>
                   <td className="py-3 px-4 text-slate-700">{t.designation}</td>
