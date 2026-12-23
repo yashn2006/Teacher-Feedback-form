@@ -127,7 +127,6 @@ interface RawParsedRow {
   normalizedEmail: string;
   className: string;
   semester: string;
-  subjectCode: string;
   subjectName: string;
   teachingMode: TeachingMode | null;
   rawTeachingMode: string;
@@ -231,12 +230,10 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     pushToMap(dbClassesByBase, normalizeKey(baseName), c);
   }
 
-  const dbSubjectsByClassCode = new Map<string, DbSubject>();
   const dbSubjectsByClassSemName = new Map<string, DbSubject[]>();
   const takenCodesByClassKey = new Map<string, Set<string>>();
   for (const s of subjectRows) {
     const classKey = `db:${s.class_id}`;
-    dbSubjectsByClassCode.set(`${classKey}\0${s.code.toUpperCase()}`, s);
     pushToMap(dbSubjectsByClassSemName, `${classKey}\0${normalizeKey(s.semester)}\0${normalizeKey(s.name)}`, s);
     let set = takenCodesByClassKey.get(classKey);
     if (!set) {
@@ -267,7 +264,6 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     const className = normalizeWhitespace(fieldString(raw, 'className'));
     const rawSemester = normalizeWhitespace(fieldString(raw, 'semester'));
     const semester = rawSemester ? normalizeSemester(rawSemester) : '';
-    const subjectCode = normalizeWhitespace(fieldString(raw, 'subjectCode')).toUpperCase();
     const subjectName = normalizeWhitespace(fieldString(raw, 'subjectName'));
     const rawTeachingMode = normalizeWhitespace(fieldString(raw, 'teachingMode'));
     const teachingMode = normalizeTeachingMode(rawTeachingMode);
@@ -296,7 +292,6 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       errors.push(`Invalid semester "${rawSemester}" (expected Semester I through Semester VI).`);
     }
 
-    if (subjectCode.length > 20) errors.push('Subject code can be at most 20 characters.');
     if (!subjectName || subjectName.length < 2) errors.push('Subject name is required (at least 2 characters).');
     else if (subjectName.length > 150) errors.push('Subject name can be at most 150 characters.');
 
@@ -318,7 +313,6 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       normalizedEmail,
       className,
       semester,
-      subjectCode,
       subjectName,
       teachingMode,
       rawTeachingMode,
@@ -584,19 +578,8 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     row.classStatus = 'create';
   }
 
-  // ---------- Pass 4: Reserve explicit subject codes first so generated codes never collide
-  for (const row of rows) {
-    if (row.errors.length > 0 || !row.classKey || !row.subjectCode) continue;
-    let set = takenCodesByClassKey.get(row.classKey);
-    if (!set) {
-      set = new Set();
-      takenCodesByClassKey.set(row.classKey, set);
-    }
-    set.add(row.subjectCode);
-  }
-
+  // ---------- Pass 4: Match subjects by class + semester + normalized name; generate unique codes for new subjects
   const plannedSubjects = new Map<string, PlannedSubject>();
-  const plannedSubjectsByClassCode = new Map<string, PlannedSubject>();
   const plannedSubjectsByClassSemName = new Map<string, PlannedSubject>();
   const seenSubjectKeys = new Map<string, 'create' | 'existing'>();
 
@@ -606,77 +589,16 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     const semKey = normalizeKey(row.semester);
     const subjNameKey = normalizeKey(row.subjectName);
 
-    if (row.subjectCode) {
-      const codeKey = `${classKey}\0${row.subjectCode}`;
-      const existing = dbSubjectsByClassCode.get(codeKey);
-      if (existing) {
-        if (existing.semester !== row.semester) {
-          row.errors.push(
-            `Subject code "${row.subjectCode}" already exists in "${row.className}" under ${existing.semester} (cannot reuse in ${row.semester}).`
-          );
-          continue;
-        }
-        if (normalizeKey(existing.name) !== subjNameKey) {
-          row.warnings.push(
-            `Matched existing subject "${existing.code}" ("${existing.name}"); existing subject name kept unchanged.`
-          );
-        }
-        row.subjectCode = existing.code;
-        row.subjectKey = `db:${existing.id}`;
-        row.subjectStatus = 'existing';
-        seenSubjectKeys.set(row.subjectKey, 'existing');
-        continue;
-      }
-
-      const plannedByCode = plannedSubjectsByClassCode.get(codeKey);
-      if (plannedByCode) {
-        if (plannedByCode.semester !== row.semester) {
-          row.errors.push(
-            `Subject code "${row.subjectCode}" is used for both ${plannedByCode.semester} and ${row.semester} in "${row.className}".`
-          );
-          continue;
-        }
-        if (normalizeKey(plannedByCode.name) !== subjNameKey) {
-          row.warnings.push(
-            `Grouped with earlier row sharing code "${row.subjectCode}" ("${plannedByCode.name}").`
-          );
-        }
-        row.subjectKey = plannedByCode.key;
-        row.subjectStatus = 'create';
-        continue;
-      }
-
-      const key = `new-s:${classKey}:${row.subjectCode}`;
-      const created: PlannedSubject = {
-        key,
-        existingId: null,
-        classKey,
-        code: row.subjectCode,
-        name: row.subjectName,
-        semester: row.semester,
-        credits: DEFAULT_SUBJECT_CREDITS,
-      };
-      plannedSubjects.set(key, created);
-      plannedSubjectsByClassCode.set(codeKey, created);
-      plannedSubjectsByClassSemName.set(`${classKey}\0${semKey}\0${subjNameKey}`, created);
-      seenSubjectKeys.set(key, 'create');
-      row.subjectKey = key;
-      row.subjectStatus = 'create';
-      continue;
-    }
-
-    // Blank subjectCode: match by class + semester + normalized subject name
     const nameLookupKey = `${classKey}\0${semKey}\0${subjNameKey}`;
     const existingMatches = dbSubjectsByClassSemName.get(nameLookupKey) ?? [];
     if (existingMatches.length > 1) {
       row.errors.push(
-        `Multiple subjects named "${row.subjectName}" exist in "${row.className}" (${row.semester}). Provide subjectCode.`
+        `Multiple subjects named "${row.subjectName}" already exist in "${row.className}" (${row.semester}). Clean up duplicates before importing.`
       );
       continue;
     }
     if (existingMatches.length === 1) {
       const existing = existingMatches[0];
-      row.subjectCode = existing.code;
       row.subjectKey = `db:${existing.id}`;
       row.subjectStatus = 'existing';
       seenSubjectKeys.set(row.subjectKey, 'existing');
@@ -685,7 +607,6 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
 
     const plannedByName = plannedSubjectsByClassSemName.get(nameLookupKey);
     if (plannedByName) {
-      row.subjectCode = plannedByName.code;
       row.subjectKey = plannedByName.key;
       row.subjectStatus = 'create';
       continue;
@@ -710,10 +631,8 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       credits: DEFAULT_SUBJECT_CREDITS,
     };
     plannedSubjects.set(key, created);
-    plannedSubjectsByClassCode.set(`${classKey}\0${generatedCode}`, created);
     plannedSubjectsByClassSemName.set(nameLookupKey, created);
     seenSubjectKeys.set(key, 'create');
-    row.subjectCode = generatedCode;
     row.subjectKey = key;
     row.subjectStatus = 'create';
   }
@@ -784,7 +703,6 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       teacherEmail: row.teacherEmail,
       className: row.className,
       semester: row.semester,
-      subjectCode: row.subjectCode,
       subjectName: row.subjectName,
       teachingMode: row.teachingMode ?? row.rawTeachingMode,
       batch: row.batch,

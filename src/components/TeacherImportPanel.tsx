@@ -17,10 +17,11 @@ import type {
   TeacherImportRowResult,
 } from '../types';
 import {
-  currentAcademicYear,
   extractTeacherImportRow,
   sanitizeSpreadsheetCell,
   TEACHER_IMPORT_MAX_ROWS,
+  TEACHER_IMPORT_SHEET_NAME,
+  TEACHER_IMPORT_TEMPLATE_URL,
 } from '../../shared/teacherImport';
 
 function statusBadge(status: TeacherImportEntityStatus) {
@@ -60,7 +61,6 @@ function downloadRejectedExcel(rows: TeacherImportRowResult[], filename: string)
     teacherEmail: sanitizeSpreadsheetCell(r.teacherEmail),
     className: sanitizeSpreadsheetCell(r.className),
     semester: sanitizeSpreadsheetCell(r.semester),
-    subjectCode: sanitizeSpreadsheetCell(r.subjectCode),
     subjectName: sanitizeSpreadsheetCell(r.subjectName),
     teachingMode: sanitizeSpreadsheetCell(r.teachingMode),
     batch: sanitizeSpreadsheetCell(r.batch ?? ''),
@@ -82,52 +82,6 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
   const [busy, setBusy] = useState<'preview' | 'commit' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  function handleDownloadTemplate() {
-    const year = currentAcademicYear();
-    const sampleRows = [
-      {
-        teacherName: 'Dr. Meera Krishnan',
-        teacherDepartment: 'Computer Science',
-        teacherEmail: 'meera.krishnan@sies.edu.in',
-        className: 'SY B.Sc. Computer Science',
-        semester: 'Semester III',
-        subjectCode: 'CS301',
-        subjectName: 'Data Structures & Algorithms',
-        teachingMode: 'Lecture + Practical',
-        batch: '',
-        academicYear: year,
-      },
-      {
-        teacherName: 'Prof. Asha Nair',
-        teacherDepartment: 'Mathematics',
-        teacherEmail: '',
-        className: 'FY B.Sc. Data Science',
-        semester: 'Semester I',
-        subjectCode: '',
-        subjectName: 'Calculus & Linear Algebra',
-        teachingMode: 'Lecture',
-        batch: '',
-        academicYear: year,
-      },
-      {
-        teacherName: 'Prof. Asha Nair',
-        teacherDepartment: 'Mathematics',
-        teacherEmail: 'asha.nair@sies.edu.in',
-        className: 'FY B.Sc. Data Science',
-        semester: 'Semester I',
-        subjectCode: 'DS102',
-        subjectName: 'Statistics Lab',
-        teachingMode: 'Practical',
-        batch: 'B1',
-        academicYear: year,
-      },
-    ];
-    const ws = XLSX.utils.json_to_sheet(sampleRows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'TeachersImport');
-    XLSX.writeFile(wb, 'SIES_Bulk_Teacher_Import_Template.xlsx');
-  }
-
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -141,13 +95,15 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
     try {
       const buffer = await file.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: 'array' });
-      const firstSheet = workbook.SheetNames[0];
-      if (!firstSheet) throw new Error('The uploaded workbook has no worksheets.');
+      const sheet = workbook.Sheets[TEACHER_IMPORT_SHEET_NAME];
+      if (!sheet) {
+        throw new Error(`The uploaded workbook must contain a "${TEACHER_IMPORT_SHEET_NAME}" sheet.`);
+      }
 
-      const parsedJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(workbook.Sheets[firstSheet], {
+      const parsedJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
         defval: '',
       });
-      if (parsedJson.length === 0) throw new Error('The uploaded worksheet is empty.');
+      if (parsedJson.length === 0) throw new Error(`The "${TEACHER_IMPORT_SHEET_NAME}" sheet is empty.`);
       if (parsedJson.length > TEACHER_IMPORT_MAX_ROWS) {
         throw new Error(`Upload at most ${TEACHER_IMPORT_MAX_ROWS} rows at a time.`);
       }
@@ -214,7 +170,6 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
             <span className="font-mono">semester</span>,{' '}
             <span className="font-mono">subjectName</span>. Optional:{' '}
             <span className="font-mono">teacherEmail</span>,{' '}
-            <span className="font-mono">subjectCode</span>,{' '}
             <span className="font-mono">teachingMode</span>,{' '}
             <span className="font-mono">batch</span>,{' '}
             <span className="font-mono">academicYear</span>. No login accounts are created.
@@ -222,14 +177,14 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleDownloadTemplate}
-            className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2 cursor-pointer"
+          <a
+            href={TEACHER_IMPORT_TEMPLATE_URL}
+            download="SIES_Teacher_Import_Template.xlsx"
+            className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2"
           >
             <Download className="w-4 h-4" aria-hidden="true" />
             <span>Template .xlsx</span>
-          </button>
+          </a>
 
           <label
             className={`min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${
@@ -438,7 +393,6 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono text-xs text-[#0B6E79]">{row.subjectCode || 'AUTO'}</span>
                         <span>{row.subjectName || '—'}</span>
                         {statusBadge(row.subjectStatus)}
                       </div>

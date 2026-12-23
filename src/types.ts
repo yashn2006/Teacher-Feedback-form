@@ -395,7 +395,6 @@ export interface TeacherImportRowInput {
   teacherEmail: string;
   className: string;
   semester: string;
-  subjectCode: string;
   subjectName: string;
   teachingMode: string;
   batch: string;
@@ -411,7 +410,6 @@ export interface TeacherImportRowResult {
   teacherEmail: string;
   className: string;
   semester: string;
-  subjectCode: string;
   subjectName: string;
   teachingMode: string;
   batch: string | null;

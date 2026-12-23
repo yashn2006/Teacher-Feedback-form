@@ -1,6 +1,8 @@
 import { TEACHING_MODES, type ClassLevel, type TeachingMode } from '../src/types';
 
 export const TEACHER_IMPORT_MAX_ROWS = 5000;
+export const TEACHER_IMPORT_SHEET_NAME = 'TeachersImport';
+export const TEACHER_IMPORT_TEMPLATE_URL = '/SIES_Teacher_Import_Template.xlsx';
 export const DEFAULT_TEACHER_DESIGNATION = 'Assistant Professor';
 export const DEFAULT_SUBJECT_CREDITS = 3;
 export const DEFAULT_TEACHING_MODE: TeachingMode = 'Lecture + Practical';
@@ -11,7 +13,6 @@ export const TEACHER_IMPORT_COLUMNS = [
   'teacherEmail',
   'className',
   'semester',
-  'subjectCode',
   'subjectName',
   'teachingMode',
   'batch',
@@ -84,7 +85,6 @@ const HEADER_ALIASES: Record<(typeof TEACHER_IMPORT_COLUMNS)[number], string[]> 
   teacherEmail: ['teacherEmail', 'teacher_email', 'Teacher Email', 'Email', 'Faculty Email'],
   className: ['className', 'className*', 'class_name', 'Class Name', 'Class Name*', 'Class'],
   semester: ['semester', 'semester*', 'Semester', 'Semester*', 'Sem'],
-  subjectCode: ['subjectCode', 'subject_code', 'Subject Code', 'Code'],
   subjectName: ['subjectName', 'subjectName*', 'subject_name', 'Subject Name', 'Subject Name*', 'Subject'],
   teachingMode: ['teachingMode', 'teaching_mode', 'Teaching Mode', 'Mode'],
   batch: ['batch', 'Batch'],
@@ -274,7 +274,6 @@ export function extractTeacherImportRow(raw: Record<string, unknown>, rowNumber:
     teacherEmail: normalizeWhitespace(pick('teacherEmail')),
     className: normalizeWhitespace(pick('className')),
     semester: normalizeWhitespace(pick('semester')),
-    subjectCode: normalizeWhitespace(pick('subjectCode')).toUpperCase(),
     subjectName: normalizeWhitespace(pick('subjectName')),
     teachingMode: normalizeWhitespace(pick('teachingMode')),
     batch: normalizeWhitespace(pick('batch')).toUpperCase(),
