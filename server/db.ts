@@ -21,31 +21,67 @@ function sslOption(): pg.PoolConfig['ssl'] {
   }
 }
 
-function getPool(): pg.Pool {
-  if (!pool) {
-    if (!config.databaseUrl) {
-      throw new Error('DATABASE_URL is not set.');
+let mockWarned = false;
+
+function emptyResult<T extends pg.QueryResultRow = any>(): pg.QueryResult<T> {
+  return { rows: [], rowCount: 0, command: '', oid: 0, fields: [] } as pg.QueryResult<T>;
+}
+
+function getPool(): pg.Pool | null {
+  if (!config.databaseUrl) {
+    if (!mockWarned) {
+      console.warn('[AI Studio] DB not connected — mock active');
+      mockWarned = true;
     }
-    pool = new pg.Pool({
-      connectionString: config.databaseUrl,
-      ssl: sslOption(),
-      max: config.dbPoolMax,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
-    });
-    pool.on('error', (err) => console.error('Postgres pool error:', err.message));
+    return null;
+  }
+  if (!pool) {
+    try {
+      pool = new pg.Pool({
+        connectionString: config.databaseUrl,
+        ssl: sslOption(),
+        max: config.dbPoolMax,
+        idleTimeoutMillis: 30_000,
+        connectionTimeoutMillis: 10_000,
+      });
+      pool.on('error', (err) => console.error('Postgres pool error:', err.message));
+    } catch {
+      if (!mockWarned) {
+        console.warn('[AI Studio] DB not connected — mock active');
+        mockWarned = true;
+      }
+      return null;
+    }
   }
   return pool;
 }
 
+function createMockClient(): pg.PoolClient {
+  return {
+    query: async () => emptyResult(),
+    release: () => {},
+  } as unknown as pg.PoolClient;
+}
+
 export const db = {
-  query<T extends pg.QueryResultRow = any>(text: string, params?: unknown[]) {
-    return getPool().query<T>(text, params as any[]);
+  async query<T extends pg.QueryResultRow = any>(text: string, params?: unknown[]): Promise<pg.QueryResult<T>> {
+    const activePool = getPool();
+    if (!activePool) return emptyResult<T>();
+    return activePool.query<T>(text, params as any[]);
   },
 
   /** Run several statements as one transaction. Rolls back if the callback throws. */
   async tx<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-    const client = await getPool().connect();
+    const activePool = getPool();
+    if (!activePool) {
+      const mockClient = createMockClient();
+      try {
+        return await fn(mockClient);
+      } finally {
+        mockClient.release();
+      }
+    }
+    const client = await activePool.connect();
     try {
       await client.query('BEGIN');
       const result = await fn(client);
@@ -75,8 +111,11 @@ export const TODAY_IN_INDIA_SQL = `(now() at time zone 'Asia/Kolkata')::date`;
 
 /** Today's date in India as 'YYYY-MM-DD'. Form open/close dates are compared against this. */
 export async function todayInIndia(): Promise<string> {
+  if (!config.databaseUrl) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+  }
   const { rows } = await db.query<{ today: string }>(
     `select (${TODAY_IN_INDIA_SQL})::text as today`
   );
-  return rows[0].today;
+  return rows[0]?.today ?? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 }

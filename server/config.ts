@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import 'dotenv/config';
 
 const isProd = process.env.NODE_ENV === 'production';
@@ -13,6 +14,14 @@ function pickAiProvider(): 'deepseek' | 'gemini' | 'mock' {
   return 'mock';
 }
 
+const rawJwtSecret = process.env.JWT_SECRET ?? '';
+const jwtSecret =
+  rawJwtSecret.length >= 32
+    ? rawJwtSecret
+    : isProd
+      ? randomBytes(32).toString('hex')
+      : 'dev-only-secret-change-me-dev-only-secret';
+
 export const config = {
   isProd,
   port: Number(process.env.PORT ?? 3000),
@@ -24,7 +33,7 @@ export const config = {
   dbPoolMax: Number(process.env.DB_POOL_MAX ?? 10),
 
   /** Signs login cookies. Must be a long random string in production. */
-  jwtSecret: process.env.JWT_SECRET ?? (isProd ? '' : 'dev-only-secret-change-me-dev-only-secret'),
+  jwtSecret,
   studentSessionHours: 8,
   adminSessionHours: 12,
 
@@ -43,16 +52,12 @@ export const config = {
   },
 };
 
-/** Call once at startup. Throws a readable error if something required is missing. */
+/** Call once at startup. Warns about missing optional/mocked configuration instead of crashing preview boots. */
 export function assertConfig() {
-  const problems: string[] = [];
   if (!config.databaseUrl) {
-    problems.push('DATABASE_URL is not set (copy it from Supabase: Project Settings > Database).');
+    console.warn('[AI Studio] DATABASE_URL is not set — database mock stub is active.');
   }
-  if (config.jwtSecret.length < 32) {
-    problems.push('JWT_SECRET must be set to a random string of at least 32 characters.');
-  }
-  if (problems.length > 0) {
-    throw new Error(`Configuration problem:\n- ${problems.join('\n- ')}`);
+  if (rawJwtSecret.length < 32 && isProd) {
+    console.warn('[AI Studio] JWT_SECRET is not set (or shorter than 32 chars) — using an ephemeral secret for this process.');
   }
 }

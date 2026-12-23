@@ -21,6 +21,9 @@ import {
   TeacherAiReportContent,
   TeacherAnalysisFilters,
   TeacherAnalysisListItem,
+  TeacherImportCommitPayload,
+  TeacherImportPreviewPayload,
+  TeacherImportRowInput,
   TeacherReportPayload,
   TeacherWithLogin,
   TeachingMode,
@@ -48,6 +51,8 @@ export const API_ENDPOINTS = {
   subjects: '/api/admin/subjects',
   subjectById: (id: string) => `/api/admin/subjects/${id}`,
   teachers: '/api/admin/teachers',
+  teachersImportPreview: '/api/admin/teachers/import/preview',
+  teachersImport: '/api/admin/teachers/import',
   teacherById: (id: string) => `/api/admin/teachers/${id}`,
   teacherCreateLogin: (id: string) => `/api/admin/teachers/${id}/create-login`,
   teacherResetLoginPassword: (id: string) => `/api/admin/teachers/${id}/reset-login-password`,
@@ -330,6 +335,14 @@ export const api = {
     return id
       ? request<Teacher>('PUT', API_ENDPOINTS.teacherById(id), body)
       : request<Teacher>('POST', API_ENDPOINTS.teachers, body);
+  },
+
+  previewTeacherImport(rows: TeacherImportRowInput[]) {
+    return request<TeacherImportPreviewPayload>('POST', API_ENDPOINTS.teachersImportPreview, { rows });
+  },
+
+  commitTeacherImport(rows: TeacherImportRowInput[]) {
+    return request<TeacherImportCommitPayload>('POST', API_ENDPOINTS.teachersImport, { rows });
   },
 
   createTeacherLogin(id: string, email: string) {
