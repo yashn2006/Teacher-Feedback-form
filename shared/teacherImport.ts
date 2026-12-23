@@ -7,10 +7,11 @@ export const DEFAULT_TEACHER_DESIGNATION = 'Assistant Professor';
 export const DEFAULT_SUBJECT_CREDITS = 3;
 export const DEFAULT_TEACHING_MODE: TeachingMode = 'Lecture + Practical';
 
+export const TEACHER_EMAIL_DOMAIN = 'sies.edu.in';
+
 export const TEACHER_IMPORT_COLUMNS = [
   'teacherName',
   'teacherDepartment',
-  'teacherEmail',
   'className',
   'semester',
   'subjectName',
@@ -82,7 +83,6 @@ const TEACHING_MODE_BY_KEY = new Map<string, TeachingMode>(
 const HEADER_ALIASES: Record<(typeof TEACHER_IMPORT_COLUMNS)[number], string[]> = {
   teacherName: ['teacherName', 'teacherName*', 'teacher_name', 'Teacher Name', 'Teacher Name*', 'Teacher', 'Faculty Name'],
   teacherDepartment: ['teacherDepartment', 'teacherDepartment*', 'teacher_department', 'Teacher Department', 'Teacher Department*', 'Department'],
-  teacherEmail: ['teacherEmail', 'teacher_email', 'Teacher Email', 'Email', 'Faculty Email'],
   className: ['className', 'className*', 'class_name', 'Class Name', 'Class Name*', 'Class'],
   semester: ['semester', 'semester*', 'Semester', 'Semester*', 'Sem'],
   subjectName: ['subjectName', 'subjectName*', 'subject_name', 'Subject Name', 'Subject Name*', 'Subject'],
@@ -245,6 +245,41 @@ export function generateSubjectCode(
   return `SUB${Date.now().toString(36).toUpperCase()}`.slice(0, 20);
 }
 
+const TEACHER_TITLE_RE = /^(?:dr|prof|professor|mr|mrs|ms|miss|shri|smt|mx)(?:\.|\b)\s*/i;
+
+/**
+ * Generates a unique lowercase institutional email (`firstname.lastname@sies.edu.in`).
+ * Strips leading titles (e.g. Dr., Prof., Mr., Mrs., Ms.) and appends 2, 3, ... on collisions.
+ */
+export function generateTeacherEmail(teacherName: string, takenEmails: ReadonlySet<string>): string {
+  let cleaned = normalizeWhitespace(teacherName);
+  while (TEACHER_TITLE_RE.test(cleaned)) {
+    const next = normalizeWhitespace(cleaned.replace(TEACHER_TITLE_RE, ''));
+    if (!next) break;
+    cleaned = next;
+  }
+
+  const tokens = cleaned
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/\s+/)
+    .map((part) => part.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    .filter(Boolean);
+
+  const localPart =
+    tokens.length >= 2
+      ? `${tokens[0]}.${tokens[tokens.length - 1]}`
+      : tokens[0] ?? 'teacher';
+
+  const baseEmail = `${localPart}@${TEACHER_EMAIL_DOMAIN}`;
+  if (!takenEmails.has(baseEmail)) return baseEmail;
+
+  for (let n = 2; ; n++) {
+    const candidate = `${localPart}${n}@${TEACHER_EMAIL_DOMAIN}`;
+    if (!takenEmails.has(candidate)) return candidate;
+  }
+}
+
 /** Prevents spreadsheet formula injection when exporting user-supplied text to CSV/Excel. */
 export function sanitizeSpreadsheetCell(value: unknown): string {
   const str = String(value ?? '');
@@ -271,7 +306,6 @@ export function extractTeacherImportRow(raw: Record<string, unknown>, rowNumber:
     rowNumber,
     teacherName: normalizeWhitespace(pick('teacherName')),
     teacherDepartment: normalizeWhitespace(pick('teacherDepartment')),
-    teacherEmail: normalizeWhitespace(pick('teacherEmail')),
     className: normalizeWhitespace(pick('className')),
     semester: normalizeWhitespace(pick('semester')),
     subjectName: normalizeWhitespace(pick('subjectName')),

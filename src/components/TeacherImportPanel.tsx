@@ -58,7 +58,6 @@ function downloadRejectedExcel(rows: TeacherImportRowResult[], filename: string)
     Row: r.rowNumber,
     teacherName: sanitizeSpreadsheetCell(r.teacherName),
     teacherDepartment: sanitizeSpreadsheetCell(r.teacherDepartment),
-    teacherEmail: sanitizeSpreadsheetCell(r.teacherEmail),
     className: sanitizeSpreadsheetCell(r.className),
     semester: sanitizeSpreadsheetCell(r.semester),
     subjectName: sanitizeSpreadsheetCell(r.subjectName),
@@ -207,10 +206,10 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
             <span className="font-mono">className</span>,{' '}
             <span className="font-mono">semester</span>,{' '}
             <span className="font-mono">subjectName</span>. Optional:{' '}
-            <span className="font-mono">teacherEmail</span>,{' '}
             <span className="font-mono">teachingMode</span>,{' '}
             <span className="font-mono">batch</span>,{' '}
-            <span className="font-mono">academicYear</span>. No login accounts are created.
+            <span className="font-mono">academicYear</span>. Emails are generated automatically for new
+            teachers. No login accounts are created.
           </p>
         </div>
 
@@ -420,7 +419,23 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
                       </div>
                       <p className="text-xs text-slate-500">
                         {row.teacherDepartment || '—'}
-                        {row.teacherEmail ? ` · ${row.teacherEmail}` : ' · No email'}
+                        {row.teacherStatus === 'create' && row.email && (
+                          <>
+                            {' · '}
+                            <span className="font-mono text-[#0B6E79]">{row.email}</span>
+                            <span className="text-slate-500"> (generated)</span>
+                          </>
+                        )}
+                        {row.teacherStatus === 'existing' && (
+                          <>
+                            {' · '}
+                            {row.email ? (
+                              <span className="font-mono">{row.email}</span>
+                            ) : (
+                              <span>No email on file</span>
+                            )}
+                          </>
+                        )}
                       </p>
                     </td>
                     <td className="py-2.5 px-3">

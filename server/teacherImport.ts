@@ -4,6 +4,7 @@ import {
   DEFAULT_SUBJECT_CREDITS,
   DEFAULT_TEACHER_DESIGNATION,
   generateSubjectCode,
+  generateTeacherEmail,
   LEVEL_SEMESTERS,
   normalizeBatch,
   normalizeEmail,
@@ -27,7 +28,6 @@ import { db } from './db';
 import type { Queryable } from './queries';
 
 const YEAR_RE = /^\d{4}-\d{2}$/;
-const emailCheck = z.string().email();
 
 export const teacherImportRequestSchema = z.object({
   rows: z
@@ -123,8 +123,7 @@ interface RawParsedRow {
   rowNumber: number;
   teacherName: string;
   teacherDepartment: string;
-  teacherEmail: string;
-  normalizedEmail: string;
+  email: string;
   className: string;
   semester: string;
   subjectName: string;
@@ -214,11 +213,11 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
   const formRows = formsRes.rows as DbForm[];
 
   // ---------- Index existing DB state
-  const dbTeachersByEmail = new Map<string, DbTeacher[]>();
+  const takenEmails = new Set<string>();
   const dbTeachersByNameDept = new Map<string, DbTeacher[]>();
   for (const t of teacherRows) {
     const email = normalizeEmail(t.email);
-    if (email) pushToMap(dbTeachersByEmail, email, t);
+    if (email) takenEmails.add(email);
     pushToMap(dbTeachersByNameDept, nameDeptKey(t.name, t.department), t);
   }
 
@@ -259,8 +258,6 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     const rowNumber = typeof raw.rowNumber === 'number' && Number.isInteger(raw.rowNumber) ? raw.rowNumber : index + 2;
     const teacherName = normalizeWhitespace(fieldString(raw, 'teacherName'));
     const teacherDepartment = normalizeWhitespace(fieldString(raw, 'teacherDepartment'));
-    const rawEmail = normalizeWhitespace(fieldString(raw, 'teacherEmail'));
-    const normalizedEmail = normalizeEmail(rawEmail);
     const className = normalizeWhitespace(fieldString(raw, 'className'));
     const rawSemester = normalizeWhitespace(fieldString(raw, 'semester'));
     const semester = rawSemester ? normalizeSemester(rawSemester) : '';
@@ -278,11 +275,6 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
 
     if (!teacherDepartment || teacherDepartment.length < 2) errors.push('Teacher department is required (at least 2 characters).');
     else if (teacherDepartment.length > 100) errors.push('Teacher department can be at most 100 characters.');
-
-    if (rawEmail) {
-      if (rawEmail.length > 150) errors.push('Teacher email can be at most 150 characters.');
-      else if (!emailCheck.safeParse(rawEmail).success) errors.push(`Invalid teacher email "${rawEmail}".`);
-    }
 
     if (!className || className.length < 2) errors.push('Class name is required.');
     else if (className.length > 100) errors.push('Class name can be at most 100 characters.');
@@ -309,8 +301,7 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       rowNumber,
       teacherName,
       teacherDepartment,
-      teacherEmail: rawEmail,
-      normalizedEmail,
+      email: '',
       className,
       semester,
       subjectName,
@@ -331,128 +322,18 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     };
   });
 
-  // ---------- Pass 2: Pre-group same-person rows within file (Req #2) & resolve teachers (Req #1)
-  const fileEmailsByNameDept = new Map<string, Set<string>>();
-  for (const row of rows) {
-    if (row.errors.length > 0 || !row.normalizedEmail) continue;
-    const ndKey = nameDeptKey(row.teacherName, row.teacherDepartment);
-    let set = fileEmailsByNameDept.get(ndKey);
-    if (!set) {
-      set = new Set();
-      fileEmailsByNameDept.set(ndKey, set);
-    }
-    set.add(row.normalizedEmail);
-  }
-
+  // ---------- Pass 2: Match teachers by name + department; generate emails for new teachers only
   const plannedTeachers = new Map<string, PlannedTeacher>();
-  const plannedTeacherByEmail = new Map<string, PlannedTeacher>();
-  const plannedTeacherByNameDept = new Map<string, PlannedTeacher>();
   const seenTeacherKeys = new Map<string, 'create' | 'existing'>();
 
   for (const row of rows) {
     if (row.errors.length > 0) continue;
 
     const ndKey = nameDeptKey(row.teacherName, row.teacherDepartment);
-    const fileEmails = fileEmailsByNameDept.get(ndKey);
-    let effectiveEmail = row.normalizedEmail;
-    let displayEmail = row.teacherEmail;
-
-    if (!effectiveEmail && fileEmails) {
-      if (fileEmails.size === 1) {
-        effectiveEmail = [...fileEmails][0];
-        displayEmail = effectiveEmail;
-        row.teacherEmail = effectiveEmail;
-        row.normalizedEmail = effectiveEmail;
-      } else if (fileEmails.size > 1) {
-        row.errors.push(
-          `Ambiguous teacher "${row.teacherName}" (${row.teacherDepartment}): this file lists multiple emails (${[...fileEmails].join(', ')}). Add an email to this row.`
-        );
-        continue;
-      }
-    }
-
-    if (effectiveEmail) {
-      const emailMatches = dbTeachersByEmail.get(effectiveEmail) ?? [];
-      if (emailMatches.length > 1) {
-        row.errors.push(`Multiple existing teachers already share email "${effectiveEmail}". Clean up duplicates first.`);
-        continue;
-      }
-      if (emailMatches.length === 1) {
-        const existing = emailMatches[0];
-        if (!existing.active) {
-          row.errors.push(`Teacher "${existing.name}" (${existing.email}) is marked inactive and cannot be assigned.`);
-          continue;
-        }
-        if (
-          normalizeKey(existing.name) !== normalizeKey(row.teacherName) ||
-          normalizeKey(existing.department) !== normalizeKey(row.teacherDepartment)
-        ) {
-          row.warnings.push(
-            `Matched existing teacher by email: "${existing.name}" (${existing.department}). Existing profile kept unchanged.`
-          );
-        }
-        row.teacherKey = `db:${existing.id}`;
-        row.teacherStatus = 'existing';
-        seenTeacherKeys.set(row.teacherKey, 'existing');
-        continue;
-      }
-
-      // Requirement #1: email matches no existing teacher, check if name + department already exists.
-      const ndMatches = dbTeachersByNameDept.get(ndKey) ?? [];
-      if (ndMatches.length > 0) {
-        const existingEmail = ndMatches[0].email ? `"${ndMatches[0].email}"` : 'no email on file';
-        row.errors.push(
-          `Email "${displayEmail}" matches no teacher, but "${ndMatches[0].name}" already exists in ${ndMatches[0].department} with ${existingEmail}. Will not create a duplicate teacher.`
-        );
-        continue;
-      }
-
-      // Check planned new teachers in this file.
-      const plannedByEmail = plannedTeacherByEmail.get(effectiveEmail);
-      if (plannedByEmail) {
-        if (
-          normalizeKey(plannedByEmail.name) !== normalizeKey(row.teacherName) ||
-          normalizeKey(plannedByEmail.department) !== normalizeKey(row.teacherDepartment)
-        ) {
-          row.warnings.push(
-            `Grouped with earlier row sharing email "${effectiveEmail}": "${plannedByEmail.name}" (${plannedByEmail.department}).`
-          );
-        }
-        row.teacherKey = plannedByEmail.key;
-        row.teacherStatus = 'create';
-        continue;
-      }
-
-      const plannedByNd = plannedTeacherByNameDept.get(ndKey);
-      if (plannedByNd && plannedByNd.email && plannedByNd.email !== effectiveEmail) {
-        row.errors.push(
-          `Conflicting email for "${row.teacherName}" (${row.teacherDepartment}) in this file: earlier row used "${plannedByNd.email}", this row uses "${effectiveEmail}".`
-        );
-        continue;
-      }
-
-      const key = `new-t:${effectiveEmail}`;
-      const planned: PlannedTeacher = {
-        key,
-        existingId: null,
-        name: row.teacherName,
-        department: row.teacherDepartment,
-        email: effectiveEmail,
-      };
-      plannedTeachers.set(key, planned);
-      plannedTeacherByEmail.set(effectiveEmail, planned);
-      plannedTeacherByNameDept.set(ndKey, planned);
-      seenTeacherKeys.set(key, 'create');
-      row.teacherKey = key;
-      row.teacherStatus = 'create';
-      continue;
-    }
-
-    // Blank email (and no single email inherited from another row for the same person in this file).
     const ndMatches = dbTeachersByNameDept.get(ndKey) ?? [];
     if (ndMatches.length > 1) {
       row.errors.push(
-        `Multiple existing teachers named "${row.teacherName}" exist in ${row.teacherDepartment}. Provide teacherEmail to disambiguate.`
+        `Multiple existing teachers named "${row.teacherName}" match in ${row.teacherDepartment}. Clean up duplicates before importing.`
       );
       continue;
     }
@@ -464,30 +345,35 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       }
       row.teacherKey = `db:${existing.id}`;
       row.teacherStatus = 'existing';
+      row.email = existing.email;
       seenTeacherKeys.set(row.teacherKey, 'existing');
       continue;
     }
 
-    const planned = plannedTeacherByNameDept.get(ndKey);
+    const key = `new-t:nd:${ndKey}`;
+    const planned = plannedTeachers.get(key);
     if (planned) {
       row.teacherKey = planned.key;
       row.teacherStatus = 'create';
+      row.email = planned.email;
       continue;
     }
 
-    const key = `new-t:nd:${ndKey}`;
+    const generatedEmail = generateTeacherEmail(row.teacherName, takenEmails);
+    takenEmails.add(generatedEmail);
+
     const created: PlannedTeacher = {
       key,
       existingId: null,
       name: row.teacherName,
       department: row.teacherDepartment,
-      email: '',
+      email: generatedEmail,
     };
     plannedTeachers.set(key, created);
-    plannedTeacherByNameDept.set(ndKey, created);
     seenTeacherKeys.set(key, 'create');
     row.teacherKey = key;
     row.teacherStatus = 'create';
+    row.email = generatedEmail;
   }
 
   // ---------- Pass 3: Resolve classes (Req #3)
@@ -700,7 +586,7 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       rowNumber: row.rowNumber,
       teacherName: row.teacherName,
       teacherDepartment: row.teacherDepartment,
-      teacherEmail: row.teacherEmail,
+      email: row.email,
       className: row.className,
       semester: row.semester,
       subjectName: row.subjectName,

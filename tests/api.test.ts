@@ -1876,7 +1876,6 @@ describe('SIES teacher evaluation API', () => {
             rowNumber: 2,
             teacherName: 'Prof. Blocked',
             teacherDepartment: 'Computer Science',
-            teacherEmail: 'blocked@sies.edu.in',
             className: 'FY B.Sc. Blocked',
             semester: 'Semester I',
             subjectName: 'Blocked Subject',
@@ -1900,16 +1899,20 @@ describe('SIES teacher evaluation API', () => {
       assert.equal((await s.req('POST', '/api/admin/teachers/import', payload)).status, 401);
     });
 
-    it('previews without saving, matches subjects by name only, generates unique codes, ignores subjectCode, and is idempotent', async () => {
+    it('previews generated emails without saving, matches by name+dept, ignores legacy teacherEmail & subjectCode, and is idempotent', async () => {
+      const existingMeera = (
+        await db.query(`select id, email from teachers where lower(name) = lower('Dr. Meera Krishnan')`)
+      ).rows[0];
+      assert.ok(existingMeera);
+
       const before = await counts();
       const rows = [
-        // Same new person in file: blank email row FIRST, email row SECOND -> ONE teacher
-        // Also passes an extra subjectCode field which must be ignored
+        // Legacy teacherEmail and subjectCode passed in an old file must be ignored.
         {
           rowNumber: 2,
-          teacherName: 'Prof. Bulk Person',
+          teacherName: 'Dr. Bulk Person',
           teacherDepartment: 'Mathematics',
-          teacherEmail: '',
+          teacherEmail: 'ignored.old@sies.edu.in',
           className: 'FY   B.Sc.   Data   Science',
           semester: 'Semester I',
           subjectCode: 'IGNORED1',
@@ -1918,11 +1921,11 @@ describe('SIES teacher evaluation API', () => {
           batch: '',
           academicYear: '',
         },
+        // Same teacher matched case- and space-insensitively inside the file -> one teacher & same generated email
         {
           rowNumber: 3,
-          teacherName: 'Prof. Bulk Person',
-          teacherDepartment: 'Mathematics',
-          teacherEmail: 'bulk.person@sies.edu.in',
+          teacherName: '  dr.   bulk   person  ',
+          teacherDepartment: '  mathematics  ',
           className: 'FY B.Sc. Data Science',
           semester: 'Semester II',
           subjectName: 'Probability & Statistics',
@@ -1930,12 +1933,11 @@ describe('SIES teacher evaluation API', () => {
           batch: 'b1',
           academicYear: '2026-27',
         },
-        // Similar subject names in the same class -> must get distinct generated codes
+        // Different department, same name after stripping title -> email gets suffix "2"
         {
           rowNumber: 4,
-          teacherName: 'Prof. No Mail',
+          teacherName: 'Prof. Bulk Person',
           teacherDepartment: 'Physics',
-          teacherEmail: '',
           className: 'FY B.Sc. Data Science',
           semester: 'Semester I',
           subjectName: 'Linear Algebra I',
@@ -1943,11 +1945,11 @@ describe('SIES teacher evaluation API', () => {
           batch: '',
           academicYear: '2026-27',
         },
+        // Third teacher with same stripped name -> email gets suffix "3"
         {
           rowNumber: 5,
-          teacherName: 'Prof. No Mail',
-          teacherDepartment: 'Physics',
-          teacherEmail: '',
+          teacherName: 'Ms. Bulk Person',
+          teacherDepartment: 'Chemistry',
           className: 'FY B.Sc. Data Science',
           semester: 'Semester I',
           subjectName: 'Linear Algebra II',
@@ -1958,9 +1960,8 @@ describe('SIES teacher evaluation API', () => {
         // Repeated row in same file (case/whitespace variation) -> no duplicate subject or assignment
         {
           rowNumber: 6,
-          teacherName: 'Prof. No Mail',
-          teacherDepartment: 'Physics',
-          teacherEmail: '',
+          teacherName: 'prof.  bulk  person',
+          teacherDepartment: 'physics',
           className: 'fy b.sc.  data science',
           semester: 'Semester I',
           subjectName: '  linear   algebra  i  ',
@@ -1968,13 +1969,12 @@ describe('SIES teacher evaluation API', () => {
           batch: '',
           academicYear: '2026-27',
         },
-        // Existing subject matched by class + semester + name (ignoring case/extra spaces) -> reuses CS301
-        // Extra subjectCode is ignored and does not trigger a code mismatch or duplicate subject
+        // Existing teacher + existing subject matched ignoring case/extra spaces -> never changes existing email or code
         {
           rowNumber: 7,
-          teacherName: 'Prof. Bulk Person',
-          teacherDepartment: 'Mathematics',
-          teacherEmail: 'bulk.person@sies.edu.in',
+          teacherName: '  dr.   meera   krishnan  ',
+          teacherDepartment: '  computer   science  ',
+          teacherEmail: 'wrong.override@sies.edu.in',
           className: 'sy b.sc.  computer science',
           semester: 'Semester III',
           subjectCode: 'FAKE999',
@@ -1986,9 +1986,8 @@ describe('SIES teacher evaluation API', () => {
         // New assignment on an existing class with an OPEN form + feedback -> warning!
         {
           rowNumber: 8,
-          teacherName: 'Prof. Bulk Person',
+          teacherName: 'Dr. Bulk Person',
           teacherDepartment: 'Mathematics',
-          teacherEmail: 'bulk.person@sies.edu.in',
           className: 'sy b.sc.  computer science',
           semester: 'Semester III',
           subjectName: 'Optimization Methods',
@@ -2002,7 +2001,8 @@ describe('SIES teacher evaluation API', () => {
       assert.equal(preview.status, 200, JSON.stringify(preview.body));
       assert.equal(preview.body.summary.validRows, 7);
       assert.equal(preview.body.summary.errorRows, 0);
-      assert.equal(preview.body.summary.teachers.create, 2);
+      assert.equal(preview.body.summary.teachers.create, 3);
+      assert.equal(preview.body.summary.teachers.existing, 1);
       assert.equal(preview.body.summary.classes.create, 1);
       assert.equal(preview.body.summary.classes.existing, 1);
       assert.equal(preview.body.summary.subjects.create, 5);
@@ -2011,7 +2011,14 @@ describe('SIES teacher evaluation API', () => {
       assert.equal(preview.body.summary.assignments.skippedDuplicates, 1);
       for (const r of preview.body.rows) {
         assert.equal('subjectCode' in r, false);
+        assert.equal('teacherEmail' in r, false);
       }
+      assert.equal(preview.body.rows[0].email, 'bulk.person@sies.edu.in');
+      assert.equal(preview.body.rows[1].email, 'bulk.person@sies.edu.in');
+      assert.equal(preview.body.rows[2].email, 'bulk.person2@sies.edu.in');
+      assert.equal(preview.body.rows[3].email, 'bulk.person3@sies.edu.in');
+      assert.equal(preview.body.rows[5].teacherStatus, 'existing');
+      assert.equal(preview.body.rows[5].email, existingMeera.email);
       assert.equal(preview.body.rows[5].subjectStatus, 'existing');
       assert.ok(preview.body.rows[6].warnings.some((w: string) => /open feedback form|submitted feedback/i.test(w)));
 
@@ -2021,20 +2028,28 @@ describe('SIES teacher evaluation API', () => {
       // Commit saves everything once and creates no login accounts.
       const committed = await admin.req('POST', '/api/admin/teachers/import', { rows });
       assert.equal(committed.status, 200, JSON.stringify(committed.body));
-      assert.deepEqual(committed.body.created, { teachers: 2, classes: 1, subjects: 5, assignments: 6 });
+      assert.deepEqual(committed.body.created, { teachers: 3, classes: 1, subjects: 5, assignments: 6 });
       assert.equal(committed.body.skippedAssignments, 1);
 
       const after = await counts();
-      assert.equal(after.teachers, before.teachers + 2);
+      assert.equal(after.teachers, before.teachers + 3);
       assert.equal(after.classes, before.classes + 1);
       assert.equal(after.subjects, before.subjects + 5);
       assert.equal(after.assignments, before.assignments + 6);
       assert.equal(after.admins, before.admins);
 
-      // Defaults verified in DB
+      // Generated emails & defaults verified in DB
       const createdTeacher = (await db.query(`select * from teachers where email = 'bulk.person@sies.edu.in'`)).rows[0];
+      assert.ok(createdTeacher);
       assert.equal(createdTeacher.designation, 'Assistant Professor');
       assert.match(createdTeacher.employee_code, /^SIES-IMP-\d{4}$/);
+      assert.ok((await db.query(`select 1 from teachers where email = 'bulk.person2@sies.edu.in'`)).rows[0]);
+      assert.ok((await db.query(`select 1 from teachers where email = 'bulk.person3@sies.edu.in'`)).rows[0]);
+      assert.equal((await db.query(`select 1 from teachers where email = 'ignored.old@sies.edu.in'`)).rows.length, 0);
+
+      // Existing teacher's email was never changed
+      const meeraAfter = (await db.query(`select email from teachers where id = $1`, [existingMeera.id])).rows[0];
+      assert.equal(meeraAfter.email, existingMeera.email);
 
       const createdClass = (await db.query(`select * from classes where name = 'FY B.Sc. Data Science'`)).rows[0];
       assert.equal(createdClass.level, 'FY');
@@ -2067,21 +2082,6 @@ describe('SIES teacher evaluation API', () => {
       ).rows[0];
       assert.ok(probSubject);
 
-      // Blank-email teacher can be retrieved and edited via PUT without forcing an email.
-      const blankTeacher = (await db.query(`select * from teachers where name = 'Prof. No Mail'`)).rows[0];
-      assert.equal(blankTeacher.email, '');
-      const edited = await admin.req('PUT', `/api/admin/teachers/${blankTeacher.id}`, {
-        employeeCode: blankTeacher.employee_code,
-        name: blankTeacher.name,
-        department: blankTeacher.department,
-        designation: 'Senior Assistant Professor',
-        email: '',
-        active: true,
-      });
-      assert.equal(edited.status, 200, JSON.stringify(edited.body));
-      assert.equal(edited.body.email, '');
-      assert.equal(edited.body.designation, 'Senior Assistant Professor');
-
       // Re-import creates nothing; changing teachingMode keeps existing assignment and warns!
       const reimportRows = rows.map((r, i) => (i === 1 ? { ...r, teachingMode: 'Lecture' } : r));
       const reimport = await admin.req('POST', '/api/admin/teachers/import', { rows: reimportRows });
@@ -2097,8 +2097,8 @@ describe('SIES teacher evaluation API', () => {
       assert.equal(unchangedMode, 'Practical');
     });
 
-    it('rejects email/name+dept conflicts, multi-division ambiguity, bad semesters, unclear classes, and inactive teachers', async () => {
-      // Seed two divisions for the same base class name and one inactive teacher
+    it('rejects duplicate name+dept matches, multi-division ambiguity, bad semesters, unclear classes, and inactive teachers while preserving blank existing emails', async () => {
+      // Seed two divisions, duplicate name+dept existing teachers, one inactive teacher, and one blank-email teacher
       await admin.req('POST', '/api/admin/classes', {
         name: 'SY B.Com. Div A', level: 'SY', course: 'B.Com.', division: 'A', semesters: ['Semester III', 'Semester IV'],
       });
@@ -2109,66 +2109,94 @@ describe('SIES teacher evaluation API', () => {
         employeeCode: 'SIES-INACT1', name: 'Prof. Inactive One', department: 'Commerce',
         designation: 'Assistant Professor', email: 'inactive.one@sies.edu.in', active: false,
       });
+      await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'SIES-DUP1', name: 'Dr. Dup Teacher', department: 'Commerce',
+        designation: 'Assistant Professor', email: 'dup1@sies.edu.in', active: true,
+      });
+      await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'SIES-DUP2', name: 'dr.  dup  teacher', department: 'commerce',
+        designation: 'Assistant Professor', email: 'dup2@sies.edu.in', active: true,
+      });
+      const blankExisting = await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'SIES-BLNK1', name: 'Mrs. Blank Existing', department: 'Commerce',
+        designation: 'Assistant Professor', email: '', active: true,
+      });
+      assert.equal(blankExisting.status, 201, JSON.stringify(blankExisting.body));
 
       const before = await counts();
       const rows = [
-        // Req #1: email matches no teacher, but name + dept matches existing Dr. Meera Krishnan
+        // Multiple existing teachers match name + department (ignoring case/extra spaces) -> error
         {
-          rowNumber: 2, teacherName: 'Dr. Meera Krishnan', teacherDepartment: 'Computer Science',
-          teacherEmail: 'wrong.meera@sies.edu.in', className: 'SY B.Sc. Computer Science', semester: 'Semester III',
+          rowNumber: 2, teacherName: 'Dr. Dup Teacher', teacherDepartment: 'Commerce',
+          className: 'SY B.Com. Div A', semester: 'Semester III',
           subjectName: 'Conflict Check', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
         },
-        // Req #3: matches both SY B.Com. Div A and Div B with no division supplied
+        // Matches both SY B.Com. Div A and Div B with no division supplied -> error
         {
           rowNumber: 3, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
-          teacherEmail: 'fresh.comm@sies.edu.in', className: 'SY B.Com.', semester: 'Semester III',
+          className: 'SY B.Com.', semester: 'Semester III',
           subjectName: 'Cost Accounting', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
         },
         // Wrong semester for class level (FY cannot have Semester V)
         {
           rowNumber: 4, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
-          teacherEmail: 'fresh.comm@sies.edu.in', className: 'FY B.Sc. Computer Science', semester: 'Semester V',
+          className: 'FY B.Sc. Computer Science', semester: 'Semester V',
           subjectName: 'Invalid Sem Subject', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
         },
         // Unclear class name (no FY/SY/TY/PG-I/PG-II prefix)
         {
           rowNumber: 5, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
-          teacherEmail: 'fresh.comm@sies.edu.in', className: 'Mystery Program', semester: 'Semester I',
+          className: 'Mystery Program', semester: 'Semester I',
           subjectName: 'Mystery Subject', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
         },
         // Inactive matched teacher
         {
           rowNumber: 6, teacherName: 'Prof. Inactive One', teacherDepartment: 'Commerce',
-          teacherEmail: 'inactive.one@sies.edu.in', className: 'SY B.Com. Div A', semester: 'Semester III',
+          className: 'SY B.Com. Div A', semester: 'Semester III',
           subjectName: 'Auditing', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
         },
-        // Valid row specifying explicit division B
+        // Valid new teacher specifying explicit division B -> generates fresh.faculty@sies.edu.in
         {
           rowNumber: 7, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
-          teacherEmail: 'fresh.comm@sies.edu.in', className: 'SY B.Com. Div B', semester: 'Semester III',
+          className: 'SY B.Com. Div B', semester: 'Semester III',
           subjectName: 'Cost Accounting', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
+        },
+        // Valid existing teacher with blank email -> email remains blank (never overwritten)
+        {
+          rowNumber: 8, teacherName: 'mrs.  blank  existing', teacherDepartment: 'commerce',
+          className: 'SY B.Com. Div B', semester: 'Semester III',
+          subjectName: 'Business Law', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
         },
       ];
 
       const res = await admin.req('POST', '/api/admin/teachers/import', { rows });
       assert.equal(res.status, 200, JSON.stringify(res.body));
-      assert.equal(res.body.summary.validRows, 1);
+      assert.equal(res.body.summary.validRows, 2);
       assert.equal(res.body.summary.errorRows, 5);
       assert.deepEqual(res.body.rejected.map((r: Json) => r.rowNumber), [2, 3, 4, 5, 6]);
-      for (const r of res.body.rejected) {
+      for (const r of res.body.rows) {
         assert.equal('subjectCode' in r, false);
+        assert.equal('teacherEmail' in r, false);
       }
-      assert.match(res.body.rejected[0].errors[0], /already exists/i);
+      assert.match(res.body.rejected[0].errors[0], /multiple existing teachers/i);
       assert.match(res.body.rejected[1].errors[0], /multiple divisions/i);
       assert.match(res.body.rejected[2].errors[0], /does not belong to level/i);
       assert.match(res.body.rejected[3].errors[0], /cannot determine class level/i);
       assert.match(res.body.rejected[4].errors[0], /inactive/i);
+      assert.equal(res.body.rows[5].email, 'fresh.faculty@sies.edu.in');
+      assert.equal(res.body.rows[6].teacherStatus, 'existing');
+      assert.equal(res.body.rows[6].email, '');
+
+      const blankAfter = (
+        await db.query(`select email from teachers where id = $1`, [blankExisting.body.id])
+      ).rows[0];
+      assert.equal(blankAfter.email, '');
 
       const after = await counts();
       assert.equal(after.teachers, before.teachers + 1);
       assert.equal(after.classes, before.classes);
-      assert.equal(after.subjects, before.subjects + 1);
-      assert.equal(after.assignments, before.assignments + 1);
+      assert.equal(after.subjects, before.subjects + 2);
+      assert.equal(after.assignments, before.assignments + 2);
     });
 
     it('rolls back the entire transaction when a failure occurs during commit', async () => {
@@ -2178,7 +2206,6 @@ describe('SIES teacher evaluation API', () => {
           rowNumber: 2,
           teacherName: 'Prof. Rollback Test',
           teacherDepartment: 'Chemistry',
-          teacherEmail: 'rollback.test@sies.edu.in',
           className: 'FY B.Sc. Rollback',
           semester: 'Semester I',
           subjectName: 'Rollback Chemistry',
