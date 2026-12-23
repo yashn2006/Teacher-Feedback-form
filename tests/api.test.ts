@@ -1854,4 +1854,351 @@ describe('SIES teacher evaluation API', () => {
       });
     });
   });
+
+  // --------------------------------------------------- bulk teacher import
+
+  describe('bulk teacher import', () => {
+    const counts = async () => {
+      const { rows } = await db.query(
+        `select (select count(*)::int from teachers)    as teachers,
+                (select count(*)::int from classes)     as classes,
+                (select count(*)::int from subjects)    as subjects,
+                (select count(*)::int from assignments) as assignments,
+                (select count(*)::int from admins)      as admins`
+      );
+      return rows[0];
+    };
+
+    it('restricts preview and commit endpoints to administrators only', async () => {
+      const payload = {
+        rows: [
+          {
+            rowNumber: 2,
+            teacherName: 'Prof. Blocked',
+            teacherDepartment: 'Computer Science',
+            teacherEmail: 'blocked@sies.edu.in',
+            className: 'FY B.Sc. Blocked',
+            semester: 'Semester I',
+            subjectName: 'Blocked Subject',
+            teachingMode: 'Lecture',
+            batch: '',
+            academicYear: '2026-27',
+          },
+        ],
+      };
+
+      const anon = new Client(base);
+      assert.equal((await anon.req('POST', '/api/admin/teachers/import/preview', payload)).status, 401);
+      assert.equal((await anon.req('POST', '/api/admin/teachers/import', payload)).status, 401);
+      assert.equal((await hodCs.req('POST', '/api/admin/teachers/import/preview', payload)).status, 403);
+      assert.equal((await hodCs.req('POST', '/api/admin/teachers/import', payload)).status, 403);
+      assert.equal((await hodIt.req('POST', '/api/admin/teachers/import/preview', payload)).status, 403);
+      assert.equal((await hodIt.req('POST', '/api/admin/teachers/import', payload)).status, 403);
+
+      const s = await studentClient('24CS002');
+      assert.equal((await s.req('POST', '/api/admin/teachers/import/preview', payload)).status, 401);
+      assert.equal((await s.req('POST', '/api/admin/teachers/import', payload)).status, 401);
+    });
+
+    it('previews without saving, matches subjects by name only, generates unique codes, ignores subjectCode, and is idempotent', async () => {
+      const before = await counts();
+      const rows = [
+        // Same new person in file: blank email row FIRST, email row SECOND -> ONE teacher
+        // Also passes an extra subjectCode field which must be ignored
+        {
+          rowNumber: 2,
+          teacherName: 'Prof. Bulk Person',
+          teacherDepartment: 'Mathematics',
+          teacherEmail: '',
+          className: 'FY   B.Sc.   Data   Science',
+          semester: 'Semester I',
+          subjectCode: 'IGNORED1',
+          subjectName: 'Linear Calculus',
+          teachingMode: '',
+          batch: '',
+          academicYear: '',
+        },
+        {
+          rowNumber: 3,
+          teacherName: 'Prof. Bulk Person',
+          teacherDepartment: 'Mathematics',
+          teacherEmail: 'bulk.person@sies.edu.in',
+          className: 'FY B.Sc. Data Science',
+          semester: 'Semester II',
+          subjectName: 'Probability & Statistics',
+          teachingMode: 'Practical',
+          batch: 'b1',
+          academicYear: '2026-27',
+        },
+        // Similar subject names in the same class -> must get distinct generated codes
+        {
+          rowNumber: 4,
+          teacherName: 'Prof. No Mail',
+          teacherDepartment: 'Physics',
+          teacherEmail: '',
+          className: 'FY B.Sc. Data Science',
+          semester: 'Semester I',
+          subjectName: 'Linear Algebra I',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+        {
+          rowNumber: 5,
+          teacherName: 'Prof. No Mail',
+          teacherDepartment: 'Physics',
+          teacherEmail: '',
+          className: 'FY B.Sc. Data Science',
+          semester: 'Semester I',
+          subjectName: 'Linear Algebra II',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+        // Repeated row in same file (case/whitespace variation) -> no duplicate subject or assignment
+        {
+          rowNumber: 6,
+          teacherName: 'Prof. No Mail',
+          teacherDepartment: 'Physics',
+          teacherEmail: '',
+          className: 'fy b.sc.  data science',
+          semester: 'Semester I',
+          subjectName: '  linear   algebra  i  ',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+        // Existing subject matched by class + semester + name (ignoring case/extra spaces) -> reuses CS301
+        // Extra subjectCode is ignored and does not trigger a code mismatch or duplicate subject
+        {
+          rowNumber: 7,
+          teacherName: 'Prof. Bulk Person',
+          teacherDepartment: 'Mathematics',
+          teacherEmail: 'bulk.person@sies.edu.in',
+          className: 'sy b.sc.  computer science',
+          semester: 'Semester III',
+          subjectCode: 'FAKE999',
+          subjectName: '  data   structures & algorithms  ',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+        // New assignment on an existing class with an OPEN form + feedback -> warning!
+        {
+          rowNumber: 8,
+          teacherName: 'Prof. Bulk Person',
+          teacherDepartment: 'Mathematics',
+          teacherEmail: 'bulk.person@sies.edu.in',
+          className: 'sy b.sc.  computer science',
+          semester: 'Semester III',
+          subjectName: 'Optimization Methods',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+      ];
+
+      const preview = await admin.req('POST', '/api/admin/teachers/import/preview', { rows });
+      assert.equal(preview.status, 200, JSON.stringify(preview.body));
+      assert.equal(preview.body.summary.validRows, 7);
+      assert.equal(preview.body.summary.errorRows, 0);
+      assert.equal(preview.body.summary.teachers.create, 2);
+      assert.equal(preview.body.summary.classes.create, 1);
+      assert.equal(preview.body.summary.classes.existing, 1);
+      assert.equal(preview.body.summary.subjects.create, 5);
+      assert.equal(preview.body.summary.subjects.existing, 1);
+      assert.equal(preview.body.summary.assignments.create, 6);
+      assert.equal(preview.body.summary.assignments.skippedDuplicates, 1);
+      for (const r of preview.body.rows) {
+        assert.equal('subjectCode' in r, false);
+      }
+      assert.equal(preview.body.rows[5].subjectStatus, 'existing');
+      assert.ok(preview.body.rows[6].warnings.some((w: string) => /open feedback form|submitted feedback/i.test(w)));
+
+      // Preview must save nothing at all.
+      assert.deepEqual(await counts(), before);
+
+      // Commit saves everything once and creates no login accounts.
+      const committed = await admin.req('POST', '/api/admin/teachers/import', { rows });
+      assert.equal(committed.status, 200, JSON.stringify(committed.body));
+      assert.deepEqual(committed.body.created, { teachers: 2, classes: 1, subjects: 5, assignments: 6 });
+      assert.equal(committed.body.skippedAssignments, 1);
+
+      const after = await counts();
+      assert.equal(after.teachers, before.teachers + 2);
+      assert.equal(after.classes, before.classes + 1);
+      assert.equal(after.subjects, before.subjects + 5);
+      assert.equal(after.assignments, before.assignments + 6);
+      assert.equal(after.admins, before.admins);
+
+      // Defaults verified in DB
+      const createdTeacher = (await db.query(`select * from teachers where email = 'bulk.person@sies.edu.in'`)).rows[0];
+      assert.equal(createdTeacher.designation, 'Assistant Professor');
+      assert.match(createdTeacher.employee_code, /^SIES-IMP-\d{4}$/);
+
+      const createdClass = (await db.query(`select * from classes where name = 'FY B.Sc. Data Science'`)).rows[0];
+      assert.equal(createdClass.level, 'FY');
+      assert.deepEqual(createdClass.semesters, ['Semester I', 'Semester II']);
+
+      // All generated codes in the new class are unique, short, and ignored client-supplied subjectCode
+      const classSubjects = (
+        await db.query(`select code, name, credits from subjects where class_id = $1`, [createdClass.id])
+      ).rows;
+      assert.equal(classSubjects.length, 4);
+      const codes = new Set(classSubjects.map((s) => s.code));
+      assert.equal(codes.size, 4);
+      assert.equal(codes.has('IGNORED1'), false);
+      for (const s of classSubjects) {
+        assert.ok(s.code.length > 0 && s.code.length <= 20);
+        assert.equal(s.credits, 3);
+      }
+
+      // Existing subject CS301 was reused without creating a duplicate or changing its code
+      const existingSubjRows = (
+        await db.query(
+          `select code from subjects where lower(name) = lower('Data Structures & Algorithms') and semester = 'Semester III'`
+        )
+      ).rows;
+      assert.equal(existingSubjRows.length, 1);
+      assert.equal(existingSubjRows[0].code, 'CS301');
+
+      const probSubject = (
+        await db.query(`select * from subjects where class_id = $1 and name = 'Probability & Statistics'`, [createdClass.id])
+      ).rows[0];
+      assert.ok(probSubject);
+
+      // Blank-email teacher can be retrieved and edited via PUT without forcing an email.
+      const blankTeacher = (await db.query(`select * from teachers where name = 'Prof. No Mail'`)).rows[0];
+      assert.equal(blankTeacher.email, '');
+      const edited = await admin.req('PUT', `/api/admin/teachers/${blankTeacher.id}`, {
+        employeeCode: blankTeacher.employee_code,
+        name: blankTeacher.name,
+        department: blankTeacher.department,
+        designation: 'Senior Assistant Professor',
+        email: '',
+        active: true,
+      });
+      assert.equal(edited.status, 200, JSON.stringify(edited.body));
+      assert.equal(edited.body.email, '');
+      assert.equal(edited.body.designation, 'Senior Assistant Professor');
+
+      // Re-import creates nothing; changing teachingMode keeps existing assignment and warns!
+      const reimportRows = rows.map((r, i) => (i === 1 ? { ...r, teachingMode: 'Lecture' } : r));
+      const reimport = await admin.req('POST', '/api/admin/teachers/import', { rows: reimportRows });
+      assert.equal(reimport.status, 200, JSON.stringify(reimport.body));
+      assert.deepEqual(reimport.body.created, { teachers: 0, classes: 0, subjects: 0, assignments: 0 });
+      assert.equal(reimport.body.skippedAssignments, 7);
+      assert.ok(reimport.body.rows[1].warnings.some((w: string) => /kept unchanged/i.test(w)));
+      assert.deepEqual(await counts(), after);
+      const unchangedMode = (await db.query(
+        `select teaching_mode from assignments where subject_id = $1 and teacher_id = $2 and batch = 'B1'`,
+        [probSubject.id, createdTeacher.id]
+      )).rows[0].teaching_mode;
+      assert.equal(unchangedMode, 'Practical');
+    });
+
+    it('rejects email/name+dept conflicts, multi-division ambiguity, bad semesters, unclear classes, and inactive teachers', async () => {
+      // Seed two divisions for the same base class name and one inactive teacher
+      await admin.req('POST', '/api/admin/classes', {
+        name: 'SY B.Com. Div A', level: 'SY', course: 'B.Com.', division: 'A', semesters: ['Semester III', 'Semester IV'],
+      });
+      await admin.req('POST', '/api/admin/classes', {
+        name: 'SY B.Com. Div B', level: 'SY', course: 'B.Com.', division: 'B', semesters: ['Semester III', 'Semester IV'],
+      });
+      await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'SIES-INACT1', name: 'Prof. Inactive One', department: 'Commerce',
+        designation: 'Assistant Professor', email: 'inactive.one@sies.edu.in', active: false,
+      });
+
+      const before = await counts();
+      const rows = [
+        // Req #1: email matches no teacher, but name + dept matches existing Dr. Meera Krishnan
+        {
+          rowNumber: 2, teacherName: 'Dr. Meera Krishnan', teacherDepartment: 'Computer Science',
+          teacherEmail: 'wrong.meera@sies.edu.in', className: 'SY B.Sc. Computer Science', semester: 'Semester III',
+          subjectName: 'Conflict Check', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
+        },
+        // Req #3: matches both SY B.Com. Div A and Div B with no division supplied
+        {
+          rowNumber: 3, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
+          teacherEmail: 'fresh.comm@sies.edu.in', className: 'SY B.Com.', semester: 'Semester III',
+          subjectName: 'Cost Accounting', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
+        },
+        // Wrong semester for class level (FY cannot have Semester V)
+        {
+          rowNumber: 4, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
+          teacherEmail: 'fresh.comm@sies.edu.in', className: 'FY B.Sc. Computer Science', semester: 'Semester V',
+          subjectName: 'Invalid Sem Subject', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
+        },
+        // Unclear class name (no FY/SY/TY/PG-I/PG-II prefix)
+        {
+          rowNumber: 5, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
+          teacherEmail: 'fresh.comm@sies.edu.in', className: 'Mystery Program', semester: 'Semester I',
+          subjectName: 'Mystery Subject', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
+        },
+        // Inactive matched teacher
+        {
+          rowNumber: 6, teacherName: 'Prof. Inactive One', teacherDepartment: 'Commerce',
+          teacherEmail: 'inactive.one@sies.edu.in', className: 'SY B.Com. Div A', semester: 'Semester III',
+          subjectName: 'Auditing', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
+        },
+        // Valid row specifying explicit division B
+        {
+          rowNumber: 7, teacherName: 'Prof. Fresh Faculty', teacherDepartment: 'Commerce',
+          teacherEmail: 'fresh.comm@sies.edu.in', className: 'SY B.Com. Div B', semester: 'Semester III',
+          subjectName: 'Cost Accounting', teachingMode: 'Lecture', batch: '', academicYear: '2026-27',
+        },
+      ];
+
+      const res = await admin.req('POST', '/api/admin/teachers/import', { rows });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.summary.validRows, 1);
+      assert.equal(res.body.summary.errorRows, 5);
+      assert.deepEqual(res.body.rejected.map((r: Json) => r.rowNumber), [2, 3, 4, 5, 6]);
+      for (const r of res.body.rejected) {
+        assert.equal('subjectCode' in r, false);
+      }
+      assert.match(res.body.rejected[0].errors[0], /already exists/i);
+      assert.match(res.body.rejected[1].errors[0], /multiple divisions/i);
+      assert.match(res.body.rejected[2].errors[0], /does not belong to level/i);
+      assert.match(res.body.rejected[3].errors[0], /cannot determine class level/i);
+      assert.match(res.body.rejected[4].errors[0], /inactive/i);
+
+      const after = await counts();
+      assert.equal(after.teachers, before.teachers + 1);
+      assert.equal(after.classes, before.classes);
+      assert.equal(after.subjects, before.subjects + 1);
+      assert.equal(after.assignments, before.assignments + 1);
+    });
+
+    it('rolls back the entire transaction when a failure occurs during commit', async () => {
+      const before = await counts();
+      const rows = [
+        {
+          rowNumber: 2,
+          teacherName: 'Prof. Rollback Test',
+          teacherDepartment: 'Chemistry',
+          teacherEmail: 'rollback.test@sies.edu.in',
+          className: 'FY B.Sc. Rollback',
+          semester: 'Semester I',
+          subjectName: 'Rollback Chemistry',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+      ];
+
+      await db.query('alter table assignments rename column teaching_mode to unavailable_teaching_mode');
+      try {
+        const failed = await admin.req('POST', '/api/admin/teachers/import', { rows });
+        assert.equal(failed.status, 500);
+      } finally {
+        await db.query('alter table assignments rename column unavailable_teaching_mode to teaching_mode');
+      }
+
+      // Neither the teacher, class, subject, nor assignment was committed.
+      assert.deepEqual(await counts(), before);
+    });
+  });
 });
+

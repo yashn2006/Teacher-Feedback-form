@@ -12,6 +12,11 @@ import {
   ROLL_NUMBER_MIN_LENGTH,
   ROLL_NUMBER_PATTERN,
 } from '../../shared/rollNumber';
+import {
+  commitTeacherImport,
+  previewTeacherImport,
+  teacherImportRequestSchema,
+} from '../teacherImport';
 
 export const adminRouter = Router();
 adminRouter.use(requireAdmin);
@@ -270,7 +275,14 @@ const teacherSchema = z.object({
   name: z.string().trim().min(2).max(100),
   department: z.string().trim().min(2).max(100),
   designation: z.string().trim().min(2).max(100),
-  email: z.string().trim().email('Enter a valid email address.').max(150),
+  email: z
+    .string()
+    .trim()
+    .max(150)
+    .refine(
+      (value) => value === '' || z.string().email().safeParse(value).success,
+      'Enter a valid email address.'
+    ),
   active: z.boolean().default(true),
 });
 
@@ -304,6 +316,24 @@ adminRouter.put(
     );
     if (rows.length === 0) throw new HttpError(404, 'Teacher not found.');
     res.json(teacherJson(rows[0]));
+  })
+);
+
+adminRouter.post(
+  '/teachers/import/preview',
+  asyncHandler(async (req, res) => {
+    const { rows } = teacherImportRequestSchema.parse(req.body);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await previewTeacherImport(rows));
+  })
+);
+
+adminRouter.post(
+  '/teachers/import',
+  asyncHandler(async (req, res) => {
+    const { rows } = teacherImportRequestSchema.parse(req.body);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await commitTeacherImport(rows));
   })
 );
 
