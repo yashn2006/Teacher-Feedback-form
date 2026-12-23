@@ -1,4 +1,5 @@
 import React from 'react';
+import { MotionConfig } from 'motion/react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { StudentLoginPage } from './pages/student/StudentLoginPage';
 import { StudentDashboardPage } from './pages/student/StudentDashboardPage';
@@ -17,8 +18,9 @@ import { TeacherChangePasswordPage } from './pages/teacher/TeacherChangePassword
 
 export default function App() {
   return (
-    <BrowserRouter>
-      <Routes>
+    <MotionConfig reducedMotion="user">
+      <BrowserRouter>
+        <Routes>
         <Route path="/" element={<Navigate to="/login" replace />} />
 
         {/* Student Portal Routes */}
@@ -46,8 +48,9 @@ export default function App() {
           <Route path="*" element={<Navigate to="/teacher" replace />} />
         </Route>
 
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
-    </BrowserRouter>
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </MotionConfig>
   );
 }

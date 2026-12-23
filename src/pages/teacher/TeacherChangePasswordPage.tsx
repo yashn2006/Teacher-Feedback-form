@@ -1,27 +1,38 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, useOutletContext } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
+import { AlertCircle, KeyRound } from 'lucide-react';
 import type { StaffLayoutContext } from '../../components/AdminLayout';
+import {
+  Button,
+  DrawnCheckmark,
+  FloatingField,
+  LargePageHeader,
+  Panel,
+  StatusPill,
+} from '../../components/ui';
 import { api } from '../../services/api';
 
-const passwordFields = [
-  { name: 'currentPassword', label: 'Current password', autoComplete: 'current-password' },
-  { name: 'newPassword', label: 'New password', autoComplete: 'new-password' },
-  { name: 'confirmPassword', label: 'Confirm new password', autoComplete: 'new-password' },
-];
-
 export function TeacherChangePasswordPage() {
-  const { adminUser, setAdminUser, sessionAction, setSessionAction } = useOutletContext<StaffLayoutContext>();
+  const { adminUser, setAdminUser, sessionAction, setSessionAction } =
+    useOutletContext<StaffLayoutContext>();
   const navigate = useNavigate();
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sessionAction !== null) return;
+    if (sessionAction !== null || saved) return;
     setError(null);
-    const fields = new FormData(event.currentTarget);
-    const currentPassword = String(fields.get('currentPassword') ?? '');
-    const newPassword = String(fields.get('newPassword') ?? '');
-    if (newPassword !== fields.get('confirmPassword')) {
+
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
       setError('New password and confirmation do not match.');
       return;
     }
@@ -30,7 +41,10 @@ export function TeacherChangePasswordPage() {
     try {
       const session = await api.changeStaffPassword(currentPassword, newPassword);
       setAdminUser(session);
-      navigate('/teacher', { replace: true });
+      setSaved(true);
+      window.setTimeout(() => {
+        navigate('/teacher', { replace: true });
+      }, 650);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to change your password.');
     } finally {
@@ -39,35 +53,134 @@ export function TeacherChangePasswordPage() {
   }
 
   return (
-    <section aria-labelledby="change-password-heading" className="max-w-lg space-y-5 border border-slate-300 bg-white p-5 sm:p-6">
-      <div>
-        <h1 id="change-password-heading" className="font-heading text-2xl font-bold text-navy">Change password</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          {adminUser.mustChangePassword && 'Change your temporary password to view your report. '}
-          Use at least 8 characters for your new password.
-        </p>
-      </div>
-      {error && <p role="alert" className="border border-red-300 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {passwordFields.map(({ name, label, autoComplete }) => (
-          <label key={name} className="block text-sm font-medium text-navy">
-            {label}
-            <input
-              name={name}
-              type="password"
-              autoComplete={autoComplete}
-              required
-              minLength={name === 'currentPassword' ? undefined : 8}
-              maxLength={name === 'currentPassword' ? 200 : 72}
-              disabled={sessionAction !== null}
-              className="mt-1 block min-h-[44px] w-full border border-slate-400 px-3 text-base"
-            />
-          </label>
-        ))}
-        <button type="submit" disabled={sessionAction !== null} className="min-h-[44px] bg-teal px-4 text-sm font-medium text-white hover:bg-teal-dark disabled:opacity-60">
-          {sessionAction === 'change-password' ? 'Saving…' : 'Save password'}
-        </button>
-      </form>
-    </section>
+    <div className="max-w-lg">
+      <LargePageHeader
+        title="Change password"
+        subtitle={
+          adminUser.mustChangePassword
+            ? 'Replace your temporary password before viewing your report.'
+            : 'Update your sign-in password. Use at least 8 characters.'
+        }
+        leading={
+          adminUser.mustChangePassword ? (
+            <StatusPill
+              tone="purple"
+              icon={<KeyRound className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              First-login security step
+            </StatusPill>
+          ) : undefined
+        }
+      />
+
+      <Panel className="p-6 sm:p-8">
+        <AnimatePresence mode="wait">
+          {saved ? (
+            <motion.div
+              key="saved"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="py-8 flex flex-col items-center text-center gap-4"
+            >
+              <DrawnCheckmark size={68} />
+              <div>
+                <h2 className="font-heading text-[22px] font-bold text-[#101A2E]">
+                  Password updated
+                </h2>
+                <p className="text-[14px] text-[#101A2E]/65 mt-1">
+                  Taking you to your report…
+                </p>
+              </div>
+            </motion.div>
+          ) : (
+            <motion.form
+              key="form"
+              onSubmit={handleSubmit}
+              className="space-y-4"
+              noValidate
+            >
+              <AnimatePresence initial={false}>
+                {error && (
+                  <motion.div
+                    role="alert"
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    className="rounded-[14px] bg-[#FCECEB] px-4 py-3 text-[#7F1D1D] text-[14px] flex items-start gap-2.5"
+                  >
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#B91C1C]" aria-hidden="true" />
+                    <span>{error}</span>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <FloatingField
+                name="currentPassword"
+                type="password"
+                label="Current password"
+                autoComplete="current-password"
+                allowPasswordToggle
+                required
+                maxLength={200}
+                disabled={sessionAction !== null}
+                value={currentPassword}
+                onChange={(e) => {
+                  setCurrentPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+              />
+
+              <FloatingField
+                name="newPassword"
+                type="password"
+                label="New password"
+                hint="Minimum 8 characters"
+                autoComplete="new-password"
+                allowPasswordToggle
+                required
+                minLength={8}
+                maxLength={72}
+                disabled={sessionAction !== null}
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+              />
+
+              <FloatingField
+                name="confirmPassword"
+                type="password"
+                label="Confirm new password"
+                autoComplete="new-password"
+                allowPasswordToggle
+                required
+                minLength={8}
+                maxLength={72}
+                disabled={sessionAction !== null}
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+              />
+
+              <div className="pt-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="lg"
+                  fullWidth
+                  loading={sessionAction === 'change-password'}
+                  loadingLabel="Saving password…"
+                >
+                  Save password
+                </Button>
+              </div>
+            </motion.form>
+          )}
+        </AnimatePresence>
+      </Panel>
+    </div>
   );
 }

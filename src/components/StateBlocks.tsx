@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Clock, Inbox, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
 import type { FeedbackState, FormAvailability } from '../types';
+import { Button, Panel, StatusPill } from './ui';
 
 export function LoadingState({
   label = 'Loading data...',
@@ -10,24 +11,23 @@ export function LoadingState({
   rows?: number;
 }) {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="bg-white border border-slate-300 p-6 space-y-4"
-    >
-      <div className="flex items-center gap-3">
-        <div className="h-5 w-5 border-2 border-[#0B6E79] border-t-transparent animate-spin" aria-hidden="true" />
-        <p className="text-sm font-medium text-[#0F1B2D]">{label}</p>
+    <Panel className="p-6 sm:p-7 space-y-5" aria-busy="true">
+      <div role="status" aria-live="polite" className="flex items-center gap-3">
+        <span className="h-4 w-4 rounded-full border-2 border-[#0E6E78]/25 border-t-[#0E6E78] animate-spin shrink-0" aria-hidden="true" />
+        <p className="text-[14px] font-medium text-[#101A2E]/75">{label}</p>
       </div>
-      <div className="space-y-3" aria-hidden="true">
-        {Array.from({ length: rows }).map((_, idx) => (
-          <div
-            key={idx}
-            className="h-11 bg-[#EDF1F5] border border-slate-200 animate-pulse"
-          />
-        ))}
-      </div>
-    </div>
+      {rows > 0 && (
+        <div className="space-y-3" aria-hidden="true">
+          {Array.from({ length: rows }).map((_, idx) => (
+            <div
+              key={idx}
+              className="h-12 rounded-[14px] skeleton-shimmer"
+              style={{ opacity: 1 - idx * 0.12 }}
+            />
+          ))}
+        </div>
+      )}
+    </Panel>
   );
 }
 
@@ -46,24 +46,22 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="bg-white border border-red-300 p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+      className="rounded-[20px] bg-[#FCECEB] p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
     >
-      <div className="flex items-start gap-3">
-        <AlertCircle className="w-5 h-5 text-red-700 shrink-0 mt-0.5" aria-hidden="true" />
+      <div className="flex items-start gap-3.5">
+        <div className="w-10 h-10 rounded-full bg-white text-[#B91C1C] flex items-center justify-center shrink-0">
+          <AlertCircle className="w-5 h-5" aria-hidden="true" />
+        </div>
         <div>
-          <Heading className="font-heading text-base font-semibold text-[#0F1B2D]">{title}</Heading>
-          <p className="text-sm text-slate-700 mt-1">{message}</p>
+          <Heading className="font-heading text-[18px] font-bold text-[#7F1D1D]">{title}</Heading>
+          <p className="text-[14px] text-[#7F1D1D]/85 mt-1 leading-relaxed">{message}</p>
         </div>
       </div>
       {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="min-h-[44px] px-4 py-2 bg-[#0F1B2D] text-white text-sm font-medium hover:bg-[#1A2B45] transition-colors inline-flex items-center justify-center gap-2 shrink-0 whitespace-nowrap cursor-pointer"
-        >
+        <Button variant="navy" onClick={onRetry} className="shrink-0">
           <RefreshCw className="w-4 h-4" aria-hidden="true" />
-          Retry
-        </button>
+          <span>Retry</span>
+        </Button>
       )}
     </div>
   );
@@ -75,31 +73,29 @@ export function EmptyState({
   actionLabel,
   onAction,
   headingLevel = 3,
+  icon,
 }: {
   title: string;
   description: string;
   actionLabel?: string;
   onAction?: () => void;
   headingLevel?: 2 | 3;
+  icon?: React.ReactNode;
 }) {
   const Heading = headingLevel === 2 ? 'h2' : 'h3';
   return (
-    <div className="bg-white border border-slate-300 p-8 text-center flex flex-col items-center justify-center">
-      <div className="h-12 w-12 bg-[#EDF1F5] border border-slate-300 flex items-center justify-center mb-4">
-        <Inbox className="w-6 h-6 text-slate-600" aria-hidden="true" />
+    <Panel className="p-9 sm:p-12 text-center flex flex-col items-center justify-center">
+      <div className="h-14 w-14 rounded-full bg-[#EDF1F6] flex items-center justify-center mb-4 text-[#101A2E]/60">
+        {icon ?? <Inbox className="w-6 h-6" aria-hidden="true" />}
       </div>
-      <Heading className="font-heading text-lg font-semibold text-[#0F1B2D]">{title}</Heading>
-      <p className="text-sm text-slate-600 mt-1.5 max-w-md">{description}</p>
+      <Heading className="font-heading text-[20px] font-bold text-[#101A2E]">{title}</Heading>
+      <p className="text-[14px] text-[#101A2E]/65 mt-1.5 max-w-md leading-relaxed">{description}</p>
       {actionLabel && onAction && (
-        <button
-          type="button"
-          onClick={onAction}
-          className="mt-5 min-h-[44px] px-5 py-2.5 bg-[#0B6E79] text-white text-sm font-medium hover:bg-[#08545D] transition-colors whitespace-nowrap cursor-pointer"
-        >
+        <Button variant="primary" onClick={onAction} className="mt-6">
           {actionLabel}
-        </button>
+        </Button>
       )}
-    </div>
+    </Panel>
   );
 }
 
@@ -111,46 +107,40 @@ export function FeedbackStateBadge({
   switch (state) {
     case 'open':
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-emerald-700 bg-emerald-50 text-emerald-900 whitespace-nowrap">
-          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+        <StatusPill tone="green" icon={<CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />}>
           Open
-        </span>
+        </StatusPill>
       );
     case 'not_eligible':
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-red-700 bg-red-50 text-red-900 whitespace-nowrap">
-          <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+        <StatusPill tone="red" icon={<ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />}>
           Not eligible
-        </span>
+        </StatusPill>
       );
     case 'submitted':
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-[#0B6E79] bg-[#E6F2F3] text-[#08545D] whitespace-nowrap">
-          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+        <StatusPill tone="teal" icon={<CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />}>
           Submitted
-        </span>
+        </StatusPill>
       );
     case 'closed':
     case 'expired':
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-500 bg-slate-100 text-slate-800 whitespace-nowrap">
-          <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+        <StatusPill tone="neutral" icon={<Lock className="w-3.5 h-3.5" aria-hidden="true" />}>
           {state === 'expired' ? 'Expired' : 'Closed'}
-        </span>
+        </StatusPill>
       );
     case 'draft':
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-amber-700 bg-amber-50 text-amber-900 whitespace-nowrap">
-          <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+        <StatusPill tone="purple" icon={<Clock className="w-3.5 h-3.5" aria-hidden="true" />}>
           Draft
-        </span>
+        </StatusPill>
       );
     default:
       return (
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-400 bg-slate-50 text-slate-700 whitespace-nowrap">
-          <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+        <StatusPill tone="purple" icon={<Clock className="w-3.5 h-3.5" aria-hidden="true" />}>
           Scheduled
-        </span>
+        </StatusPill>
       );
   }
 }
