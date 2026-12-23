@@ -79,8 +79,46 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
   const [rawRows, setRawRows] = useState<TeacherImportRowInput[] | null>(null);
   const [preview, setPreview] = useState<TeacherImportPreviewPayload | null>(null);
   const [commitResult, setCommitResult] = useState<TeacherImportCommitPayload | null>(null);
-  const [busy, setBusy] = useState<'preview' | 'commit' | null>(null);
+  const [busy, setBusy] = useState<'preview' | 'commit' | 'template' | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  async function handleDownloadTemplate() {
+    setError(null);
+    setBusy('template');
+    try {
+      const res = await fetch(TEACHER_IMPORT_TEMPLATE_URL, { cache: 'no-store' });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || contentType.includes('text/html')) {
+        throw new Error(
+          'Template file not found on the server. Add SIES_Teacher_Import_Template.xlsx to public/ and try again.'
+        );
+      }
+
+      const blob = await res.blob();
+      const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+      if (head[0] !== 0x50 || head[1] !== 0x4b) {
+        throw new Error(
+          'Template file at public/SIES_Teacher_Import_Template.xlsx is not a valid Excel (.xlsx) workbook.'
+        );
+      }
+
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'SIES_Teacher_Import_Template.xlsx';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to download the template file.');
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -177,14 +215,15 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <a
-            href={TEACHER_IMPORT_TEMPLATE_URL}
-            download="SIES_Teacher_Import_Template.xlsx"
-            className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2"
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={handleDownloadTemplate}
+            className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
           >
             <Download className="w-4 h-4" aria-hidden="true" />
-            <span>Template .xlsx</span>
-          </a>
+            <span>{busy === 'template' ? 'Downloading...' : 'Template .xlsx'}</span>
+          </button>
 
           <label
             className={`min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${

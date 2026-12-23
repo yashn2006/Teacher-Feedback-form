@@ -15,6 +15,9 @@ async function startServer() {
   if (!apiOnly && config.isProd) {
     const distPath = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));
+    app.get(/\.xlsx$/i, (_req, res) => {
+      res.status(404).type('text/plain').send('Template file not found.');
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
