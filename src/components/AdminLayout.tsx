@@ -205,7 +205,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
       </a>
 
       {/* Mobile Slim Frosted Top Bar */}
-      <header className="lg:hidden sticky top-0 z-30 frosted-bar border-b border-[#101A2E]/[0.06] h-14 px-4 flex items-center justify-between gap-3">
+      <header className="lg:hidden sticky top-0 z-30 glass-bar border-b border-[#101A2E]/[0.06] h-14 px-4 flex items-center justify-between gap-3 pt-safe">
         <Link
           to={mustChangePassword ? '/teacher/change-password' : homePath}
           className="inline-flex items-center gap-2.5 min-w-0"
@@ -237,7 +237,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
         transition={SPRING_GLIDE}
         className="hidden lg:block shrink-0 p-3.5 pr-0 sticky top-0 h-screen z-30"
       >
-        <div className="h-full rounded-[20px] bg-[#101A2E] text-white shadow-[var(--shadow-floating)] flex flex-col overflow-hidden">
+        <div className="h-full rounded-[20px] bg-[#101A2E] text-white shadow-sidebar flex flex-col overflow-hidden">
           {/* Brand row */}
           <div className={`px-4 pt-5 pb-4 flex items-center ${collapsed ? 'justify-center' : 'justify-between gap-2'}`}>
             <Link
@@ -372,7 +372,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
-                className="mb-4 rounded-[14px] bg-[#FCECEB] px-4 py-3 text-[14px] font-medium text-[#7F1D1D]"
+                className="mb-4 rounded-[14px] bg-[#FEF3F2] px-4 py-3 text-[14px] font-medium text-[#B42318]"
               >
                 {signOutError}
               </motion.p>
@@ -389,7 +389,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
       {/* Mobile Frosted Bottom Tab Bar */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 frosted-bar border-t border-[#101A2E]/[0.08] px-2 pt-1.5 pb-safe"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 glass-tab-bar border-t border-[#101A2E]/[0.08] px-2 pt-1.5 pb-safe"
       >
         <div
           className="grid gap-1 items-center"
@@ -413,7 +413,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
                   <motion.span
                     layoutId="mobile-tab-active"
                     transition={SPRING_GLIDE}
-                    className="absolute inset-x-2 inset-y-0.5 rounded-[12px] bg-[#E6F2F3]"
+                    className="absolute inset-x-2 inset-y-0.5 rounded-[12px] bg-[#E4F1F2]"
                     aria-hidden="true"
                   />
                 )}
@@ -436,7 +436,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
               <motion.span
                 layoutId="mobile-tab-active"
                 transition={SPRING_GLIDE}
-                className="absolute inset-x-2 inset-y-0.5 rounded-[12px] bg-[#E6F2F3]"
+                className="absolute inset-x-2 inset-y-0.5 rounded-[12px] bg-[#E4F1F2]"
                 aria-hidden="true"
               />
             )}
@@ -453,7 +453,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
         title="Menu"
       >
         <div className="space-y-5">
-          <div className="rounded-[16px] bg-[#F5F7FA] p-3.5 flex items-center gap-3">
+          <div className="rounded-[16px] bg-[#F4F7FA] p-3.5 flex items-center gap-3">
             <InitialsAvatar name={adminUser.name} size="lg" tone="navy" />
             <div className="min-w-0">
               <p className="text-[15px] font-semibold text-[#101A2E] truncate">{adminUser.name}</p>
@@ -464,7 +464,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
           </div>
 
           {mobileOverflowItems.length > 0 && (
-            <div className="rounded-[16px] bg-[#F5F7FA] divide-y divide-[#101A2E]/[0.06] overflow-hidden">
+            <div className="rounded-[16px] bg-[#F4F7FA] divide-y divide-[#101A2E]/[0.06] overflow-hidden">
               {mobileOverflowItems.map((item) => {
                 const Icon = item.icon;
                 const active = isRouteActive(location.pathname, item);
@@ -476,7 +476,7 @@ export function AdminLayout({ teacherPortal = false }: { teacherPortal?: boolean
                     onClick={() => setMoreOpen(false)}
                     className={`min-h-[52px] px-4 flex items-center gap-3 text-[15px] font-medium transition-colors ${
                       active
-                        ? 'bg-[#E6F2F3] text-[#0A565E]'
+                        ? 'bg-[#E4F1F2] text-[#0A565E]'
                         : 'text-[#101A2E] hover:bg-[#101A2E]/[0.04]'
                     }`}
                   >

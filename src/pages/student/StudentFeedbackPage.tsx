@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
-  CheckCircle2,
   ChevronRight,
   Edit3,
   Lock,
@@ -19,9 +19,29 @@ import {
   saveFeedbackDraft,
   setStudentSession,
 } from '../../services/api';
-import { RATING_SCALE, StudentDashboardPayload } from '../../types';
+import { RATING_SCALE, type EvaluationQuestion, type StudentDashboardPayload } from '../../types';
 import { StudentHeader } from '../../components/StudentHeader';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
+import {
+  Button,
+  DrawnCheckmark,
+  InitialsAvatar,
+  Panel,
+  SPRING_GLIDE,
+  SPRING_SNAPPY,
+  StatusPill,
+} from '../../components/ui';
+
+function groupQuestionsByCategory(questions: EvaluationQuestion[]): Array<{ category: string; items: Array<{ q: EvaluationQuestion; index: number }> }> {
+  const map = new Map<string, Array<{ q: EvaluationQuestion; index: number }>>();
+  questions.forEach((q, idx) => {
+    const key = q.category?.trim() || 'General criteria';
+    const existing = map.get(key) ?? [];
+    existing.push({ q, index: idx });
+    map.set(key, existing);
+  });
+  return Array.from(map.entries()).map(([category, items]) => ({ category, items }));
+}
 
 export function StudentFeedbackPage() {
   const navigate = useNavigate();
@@ -29,10 +49,11 @@ export function StudentFeedbackPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Answers: [assignmentId][questionId] = 1..5 (one set per teacher, even when a subject has two)
+  // Answers keyed by [assignmentId][questionId] = 1..5 (separate per teacher even when sharing a subject)
   const [answers, setAnswers] = useState<Record<string, Record<string, number>>>({});
   const [comments, setComments] = useState<Record<string, string>>({});
-  const [activeIndex, setActiveIndex] = useState<number>(0); // 0..subjects.length-1, or subjects.length for Review
+  const [activeIndex, setActiveIndex] = useState<number>(0);
+  const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
   const [lastSavedText, setLastSavedText] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -40,6 +61,9 @@ export function StudentFeedbackPage() {
     referenceId: string;
     submittedAt: string;
   } | null>(null);
+
+  // Horizontal swipe tracking on mobile cards
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const loadForm = useCallback(async () => {
     const session = getStudentSession();
@@ -92,16 +116,16 @@ export function StudentFeedbackPage() {
       updatedAt: now,
     });
     setLastSavedText(
-      `Autosaved at ${new Date(now).toLocaleTimeString([], {
+      `Saved ${new Date(now).toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
-        second: '2-digit',
       })}`
     );
   }, [answers, comments, data, submittedReceipt]);
 
   const subjects = data?.subjects ?? [];
   const questions = data?.form?.questions ?? [];
+  const groupedQuestions = useMemo(() => groupQuestionsByCategory(questions), [questions]);
   const totalQuestions = subjects.length * questions.length;
 
   const totalAnswered = useMemo(() => {
@@ -119,11 +143,19 @@ export function StudentFeedbackPage() {
   const isReviewPage = activeIndex === subjects.length;
   const currentSubject = !isReviewPage ? subjects[activeIndex] : null;
 
-  function setRating(subjectId: string, questionId: string, value: 1 | 2 | 3 | 4 | 5) {
+  function goToStep(nextIndex: number) {
+    const clamped = Math.max(0, Math.min(subjects.length, nextIndex));
+    if (clamped === activeIndex) return;
+    setSlideDirection(clamped > activeIndex ? 1 : -1);
+    setActiveIndex(clamped);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function setRating(assignmentId: string, questionId: string, value: 1 | 2 | 3 | 4 | 5) {
     setAnswers((prev) => ({
       ...prev,
-      [subjectId]: {
-        ...(prev[subjectId] ?? {}),
+      [assignmentId]: {
+        ...(prev[assignmentId] ?? {}),
         [questionId]: value,
       },
     }));
@@ -131,32 +163,58 @@ export function StudentFeedbackPage() {
 
   function handleRadioKeyDown(
     e: React.KeyboardEvent<HTMLButtonElement>,
-    subjectId: string,
+    assignmentId: string,
     questionId: string,
     currentVal: number | undefined
   ) {
     if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
       e.preventDefault();
       const next = currentVal ? Math.min(5, currentVal + 1) : 1;
-      setRating(subjectId, questionId, next as 1 | 2 | 3 | 4 | 5);
+      setRating(assignmentId, questionId, next as 1 | 2 | 3 | 4 | 5);
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       e.preventDefault();
       const prev = currentVal ? Math.max(1, currentVal - 1) : 5;
-      setRating(subjectId, questionId, prev as 1 | 2 | 3 | 4 | 5);
+      setRating(assignmentId, questionId, prev as 1 | 2 | 3 | 4 | 5);
     }
   }
 
-  function getSubjectAnsweredCount(subjectId: string): number {
-    const subAns = answers[subjectId] ?? {};
+  function getSubjectAnsweredCount(assignmentId: string): number {
+    const subAns = answers[assignmentId] ?? {};
     return questions.filter((q) => Boolean(subAns[q.id])).length;
   }
 
-  function getSubjectAverage(subjectId: string): number | null {
-    const subAns = answers[subjectId] ?? {};
+  function getSubjectAverage(assignmentId: string): number | null {
+    const subAns = answers[assignmentId] ?? {};
     const vals = questions.map((q) => subAns[q.id]).filter((v): v is number => typeof v === 'number');
     if (vals.length === 0) return null;
     const sum = vals.reduce((a, b) => a + b, 0);
     return Math.round((sum / vals.length) * 100) / 100;
+  }
+
+  function handleTouchStart(e: React.TouchEvent) {
+    const target = e.target as HTMLElement;
+    if (target.closest('textarea, input, button, [role="radiogroup"]')) {
+      touchStartRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  }
+
+  function handleTouchEnd(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start) return;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) > 72 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+      if (dx < 0 && activeIndex < subjects.length) {
+        goToStep(activeIndex + 1);
+      } else if (dx > 0 && activeIndex > 0) {
+        goToStep(activeIndex - 1);
+      }
+    }
   }
 
   async function handleFinalSubmit() {
@@ -172,6 +230,7 @@ export function StudentFeedbackPage() {
       }));
       const receipt = await api.submitStudentFeedback(data.student.rollNumber, data.form.id, entries);
       setSubmittedReceipt(receipt);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to submit evaluation.');
     } finally {
@@ -188,169 +247,231 @@ export function StudentFeedbackPage() {
   const progressPct = totalQuestions > 0 ? Math.round((totalAnswered / totalQuestions) * 100) : 0;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#EDF1F5]">
+    <div className="min-h-screen flex flex-col bg-[#EDF1F6]">
       <StudentHeader student={data?.student ?? session} onLogout={handleLogout} backToDashboard />
 
-      <main id="main-content" className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {loading && <LoadingState label="Loading evaluation form and saved draft..." rows={5} />}
+      {/* Sticky frosted progress bar during active evaluation */}
+      {!loading && !error && !submittedReceipt && data?.feedbackState === 'open' && subjects.length > 0 && (
+        <div className="sticky top-14 z-20 glass-bar border-b border-[#101A2E]/[0.06]">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-3 text-[13px]">
+              <span className="font-semibold text-[#101A2E] truncate">
+                {isReviewPage
+                  ? 'Review & submit'
+                  : `Teacher ${activeIndex + 1} of ${subjects.length}`}
+              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                {lastSavedText && (
+                  <span
+                    className="hidden sm:inline-flex items-center gap-1 text-[12px] font-medium text-[#0E6E78]"
+                    aria-live="polite"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    {lastSavedText}
+                  </span>
+                )}
+                <span className="font-semibold text-[#101A2E] tabular-nums" aria-live="polite">
+                  {totalAnswered}/{totalQuestions} ({progressPct}%)
+                </span>
+              </div>
+            </div>
+            <div
+              role="progressbar"
+              aria-valuenow={totalAnswered}
+              aria-valuemin={0}
+              aria-valuemax={totalQuestions}
+              aria-label={`${totalAnswered} of ${totalQuestions} questions answered`}
+              className="h-1.5 w-full rounded-full bg-[#101A2E]/[0.08] overflow-hidden"
+            >
+              <motion.div
+                initial={false}
+                animate={{ width: `${progressPct}%` }}
+                transition={SPRING_GLIDE}
+                className="h-full rounded-full bg-[#0E6E78]"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <main
+        id="main-content"
+        className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-safe"
+      >
+        {loading && <LoadingState label="Loading evaluation form and saved draft…" rows={5} />}
 
         {!loading && error && (
           <ErrorState title="Unable to open evaluation form" message={error} onRetry={loadForm} />
         )}
 
-        {/* Thank-you page immediately after submission */}
+        {/* Drawn-checkmark success screen */}
         {!loading && !error && submittedReceipt && data && (
-          <section
+          <motion.section
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={SPRING_SNAPPY}
             aria-labelledby="thank-you-heading"
-            className="max-w-2xl mx-auto bg-white border border-slate-300 p-6 sm:p-10 text-center"
+            className="max-w-xl mx-auto pt-4 sm:pt-10"
           >
-            <div className="w-14 h-14 mx-auto bg-[#E6F2F3] border border-[#0B6E79] flex items-center justify-center mb-5">
-              <CheckCircle2 className="w-7 h-7 text-[#0B6E79]" aria-hidden="true" />
-            </div>
-            <h1 id="thank-you-heading" className="font-heading text-2xl sm:text-3xl font-bold text-[#0F1B2D]">
-              Thank You for Your Feedback
-            </h1>
-            <p className="text-sm sm:text-base text-slate-700 mt-3">
-              Your teacher evaluation for <strong>{data.student.className}</strong> ({data.student.semester}) has
-              been submitted anonymously and locked.
-            </p>
-            <div className="mt-6 p-4 bg-[#EDF1F5] border border-slate-300 text-left text-sm space-y-1.5">
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-600">Confirmation Reference</span>
-                <span className="font-mono font-semibold text-[#0F1B2D]">{submittedReceipt.referenceId}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-600">Submitted On</span>
-                <span className="tabular-nums text-[#0F1B2D]">
-                  {new Date(submittedReceipt.submittedAt).toLocaleString()}
-                </span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-600">Subjects Evaluated</span>
-                <span className="tabular-nums font-semibold text-[#0F1B2D]">{subjects.length}</span>
-              </div>
-            </div>
-            <div className="mt-7">
-              <Link
-                to="/dashboard"
-                className="min-h-[44px] px-6 py-3 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center justify-center transition-colors"
+            <Panel className="p-8 sm:p-11 text-center flex flex-col items-center">
+              <DrawnCheckmark size={80} />
+              <h1
+                id="thank-you-heading"
+                className="font-heading text-[28px] sm:text-[32px] font-bold text-[#101A2E] mt-6 leading-tight"
               >
-                Return to Dashboard
-              </Link>
-            </div>
-          </section>
+                Thank you for your feedback
+              </h1>
+              <p className="text-[15px] text-[#101A2E]/65 mt-2.5 max-w-md leading-relaxed">
+                Your anonymous evaluation for{' '}
+                <strong className="text-[#101A2E]">{data.student.className}</strong> (
+                {data.student.semester}) has been recorded and locked.
+              </p>
+
+              <div className="mt-7 w-full rounded-[16px] bg-[#F4F7FA] p-4 text-left text-[14px] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#101A2E]/60">Confirmation reference</span>
+                  <span className="font-semibold text-[#101A2E] tabular-nums">
+                    {submittedReceipt.referenceId}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#101A2E]/60">Submitted on</span>
+                  <span className="text-[#101A2E] tabular-nums">
+                    {new Date(submittedReceipt.submittedAt).toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#101A2E]/60">Teachers evaluated</span>
+                  <span className="font-semibold text-[#101A2E] tabular-nums">{subjects.length}</span>
+                </div>
+              </div>
+
+              <div className="mt-7 w-full">
+                <Link
+                  to="/dashboard"
+                  className="w-full min-h-[48px] px-6 rounded-[12px] bg-[#0E6E78] hover:bg-[#0A565E] text-white text-[15px] font-semibold inline-flex items-center justify-center transition-colors"
+                >
+                  Return to dashboard
+                </Link>
+              </div>
+            </Panel>
+          </motion.section>
         )}
 
         {/* Guard: Already submitted / Not eligible / Closed / No form */}
         {!loading && !error && !submittedReceipt && data && data.feedbackState !== 'open' && (
-          <section className="max-w-2xl mx-auto bg-white border border-slate-300 p-6 sm:p-8">
-            <div className="flex items-start gap-3">
-              <Lock className="w-6 h-6 text-[#0F1B2D] shrink-0 mt-0.5" aria-hidden="true" />
-              <div>
-                <h1 className="font-heading text-xl font-bold text-[#0F1B2D]">
-                  {data.feedbackState === 'submitted'
-                    ? 'Evaluation Already Submitted'
-                    : data.feedbackState === 'not_eligible'
-                    ? 'Not Eligible to Submit Feedback'
-                    : data.feedbackState === 'closed'
-                    ? 'Evaluation Form Closed'
-                    : 'Evaluation Form Unavailable'}
-                </h1>
-                <p className="text-sm text-slate-700 mt-2">
-                  {data.feedbackState === 'submitted'
-                    ? 'You have already submitted your response for this term. Submitted forms cannot be reopened.'
-                    : data.feedbackState === 'not_eligible'
-                    ? `Your attendance (${data.student.attendancePercent}%) is below the required ${
-                        data.form?.minAttendance ?? 75
-                      }% minimum.`
-                    : data.form?.availability === 'expired'
-                    ? `The evaluation window ended on ${data.form.closeDate}.`
-                    : data.feedbackState === 'closed'
-                    ? 'This evaluation form is closed to submissions.'
-                    : 'No evaluation form is currently open for your class and semester.'}
-                </p>
-                <div className="mt-5">
-                  <Link
-                    to="/dashboard"
-                    className="min-h-[44px] px-5 py-2.5 bg-[#0F1B2D] text-white text-sm font-medium inline-flex items-center"
-                  >
-                    Return to Dashboard
-                  </Link>
+          <section className="max-w-xl mx-auto pt-6">
+            <Panel className="p-7 sm:p-9">
+              <div className="flex items-start gap-4">
+                <div className="w-11 h-11 rounded-full bg-[#EDF1F6] text-[#101A2E] flex items-center justify-center shrink-0">
+                  <Lock className="w-5 h-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h1 className="font-heading text-[22px] font-bold text-[#101A2E]">
+                    {data.feedbackState === 'submitted'
+                      ? 'Evaluation already submitted'
+                      : data.feedbackState === 'not_eligible'
+                      ? 'Not eligible to submit feedback'
+                      : data.feedbackState === 'closed'
+                      ? 'Evaluation form closed'
+                      : 'Evaluation form unavailable'}
+                  </h1>
+                  <p className="text-[14px] text-[#101A2E]/68 mt-2 leading-relaxed">
+                    {data.feedbackState === 'submitted'
+                      ? 'You have already submitted your response for this term. Submitted forms cannot be reopened.'
+                      : data.feedbackState === 'not_eligible'
+                      ? `Your attendance (${data.student.attendancePercent}%) is below the required ${
+                          data.form?.minAttendance ?? 75
+                        }% minimum.`
+                      : data.form?.availability === 'expired'
+                      ? `The evaluation window ended on ${data.form.closeDate}.`
+                      : data.feedbackState === 'closed'
+                      ? 'This evaluation form is closed to submissions.'
+                      : 'No evaluation form is currently open for your class and semester.'}
+                  </p>
+                  <div className="mt-6">
+                    <Link
+                      to="/dashboard"
+                      className="min-h-[44px] px-5 rounded-[12px] bg-[#101A2E] hover:bg-[#182744] text-white text-[14px] font-semibold inline-flex items-center transition-colors"
+                    >
+                      Return to dashboard
+                    </Link>
+                  </div>
                 </div>
               </div>
-            </div>
+            </Panel>
           </section>
         )}
 
-        {/* Active Unified Class Feedback Form */}
+        {/* Active Evaluation Flow */}
         {!loading && !error && !submittedReceipt && data && data.feedbackState === 'open' && data.form && (
           <>
             {subjects.length === 0 ? (
               <EmptyState
-                title="No Subjects Assigned"
+                title="No subjects assigned"
                 description="No teachers have been mapped to your class for this semester yet. Please contact your department administrator."
-                actionLabel="Return to Dashboard"
+                actionLabel="Return to dashboard"
                 onAction={() => navigate('/dashboard')}
               />
             ) : (
-              <div className="space-y-5">
-                {/* Top Progress Bar */}
-                <section
-                  aria-label="Overall evaluation progress"
-                  className="bg-white border border-slate-300 p-4 sm:p-5"
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* Mobile horizontal teacher pill stepper */}
+                <div className="lg:hidden -mx-4 px-4 overflow-x-auto pb-1">
+                  <div className="flex items-center gap-2 w-max">
+                    {subjects.map((sub, idx) => {
+                      const answeredCount = getSubjectAnsweredCount(sub.assignmentId);
+                      const isComplete = answeredCount === questions.length;
+                      const isActive = activeIndex === idx;
+                      return (
+                        <button
+                          key={sub.assignmentId}
+                          type="button"
+                          onClick={() => goToStep(idx)}
+                          className={`min-h-[40px] px-3.5 rounded-full inline-flex items-center gap-2 text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-[#101A2E] text-white'
+                              : isComplete
+                              ? 'bg-[#E8F5ED] text-[#17643A]'
+                              : 'bg-white text-[#101A2E]/75 shadow-panel'
+                          }`}
+                        >
+                          <span className="truncate max-w-[140px]">{sub.teacherName}</span>
+                          <span className="tabular-nums text-[11px] opacity-80">
+                            {answeredCount}/{questions.length}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => goToStep(subjects.length)}
+                      className={`min-h-[40px] px-3.5 rounded-full inline-flex items-center gap-1.5 text-[13px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                        isReviewPage
+                          ? 'bg-[#0E6E78] text-white'
+                          : 'bg-white text-[#101A2E] shadow-panel'
+                      }`}
+                    >
+                      <span>Review</span>
+                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Desktop Teacher Stepper Sidebar */}
+                <nav
+                  aria-label="Teachers in this evaluation"
+                  className="hidden lg:block lg:col-span-4 lg:sticky lg:top-[128px]"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
-                    <div>
-                      <h1 className="font-heading text-lg sm:text-xl font-bold text-[#0F1B2D]">
+                  <Panel className="overflow-hidden">
+                    <div className="px-5 py-4 bg-[#101A2E] text-white">
+                      <h2 className="font-heading text-[16px] font-bold">
                         {data.form.title}
-                      </h1>
-                      <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-                        {data.student.className} · {data.student.semester}
+                      </h2>
+                      <p className="text-[12px] text-white/65 mt-0.5 tabular-nums">
+                        {subjects.length} teachers · {questions.length} criteria each
                       </p>
                     </div>
-                    <div className="flex flex-col sm:items-end gap-1">
-                      <span
-                        className="font-heading text-sm sm:text-base font-bold text-[#0F1B2D] tabular-nums"
-                        aria-live="polite"
-                      >
-                        {totalAnswered} of {totalQuestions} answered ({progressPct}%)
-                      </span>
-                      {lastSavedText && (
-                        <span className="text-xs text-[#0B6E79] inline-flex items-center gap-1" aria-live="polite">
-                          <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                          {lastSavedText}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-valuenow={totalAnswered}
-                    aria-valuemin={0}
-                    aria-valuemax={totalQuestions}
-                    aria-label={`${totalAnswered} of ${totalQuestions} questions answered`}
-                    className="h-3 w-full bg-[#EDF1F5] border border-slate-300"
-                  >
-                    <div
-                      className="h-full bg-[#0B6E79] transition-all duration-200"
-                      style={{ width: `${progressPct}%` }}
-                    />
-                  </div>
-                </section>
-
-                {/* Two-Column Form Body */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                  {/* Left Column: Subject List + Review Step */}
-                  <nav
-                    aria-label="Subjects in this evaluation"
-                    className="lg:col-span-4 bg-white border border-slate-300"
-                  >
-                    <div className="px-4 py-3 border-b border-slate-200 bg-[#0F1B2D] text-white">
-                      <h2 className="font-heading text-sm font-semibold">
-                        Class Subjects ({subjects.length})
-                      </h2>
-                    </div>
-                    <ul className="divide-y divide-slate-200">
+                    <ul className="divide-y divide-[#101A2E]/[0.06]">
                       {subjects.map((sub, idx) => {
                         const answeredCount = getSubjectAnsweredCount(sub.assignmentId);
                         const isComplete = answeredCount === questions.length;
@@ -359,351 +480,359 @@ export function StudentFeedbackPage() {
                           <li key={sub.assignmentId}>
                             <button
                               type="button"
-                              onClick={() => setActiveIndex(idx)}
+                              onClick={() => goToStep(idx)}
                               aria-current={isActive ? 'step' : undefined}
-                              className={`w-full min-h-[56px] px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                                isActive
-                                  ? 'bg-[#E6F2F3] text-[#0F1B2D]'
-                                  : 'bg-white hover:bg-slate-50 text-[#0F1B2D]'
+                              className={`w-full min-h-[64px] px-4 py-3 text-left flex items-center gap-3 transition-colors cursor-pointer ${
+                                isActive ? 'bg-[#E4F1F2]' : 'hover:bg-[#F4F7FA]'
                               }`}
                             >
-                              <div className="min-w-0">
-                                <p className="text-sm font-semibold truncate">
-                                  {sub.subjectCode} · {sub.subjectName}
+                              <InitialsAvatar
+                                name={sub.teacherName}
+                                size="sm"
+                                tone={isComplete ? 'teal' : isActive ? 'navy' : 'auto'}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <p className="text-[14px] font-semibold text-[#101A2E] truncate">
+                                  {sub.teacherName}
                                 </p>
-                                <div className="mt-0.5 flex items-center gap-1.5">
-                                   <p className="min-w-0 truncate text-xs text-slate-600">{sub.teacherName}</p>
-                                  {sub.batch && (
-                                    <span className="shrink-0 border border-violet-600 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-800">
-                                      {sub.batch}
-                                    </span>
-                                  )}
-                                  <span className="shrink-0 border border-[#0B6E79] bg-white px-1.5 py-0.5 text-[10px] font-semibold text-[#08545D]">
-                                    {sub.teachingMode}
-                                  </span>
-                                </div>
+                                <p className="text-[12px] text-[#101A2E]/60 truncate">
+                                  {sub.subjectName} · {sub.teachingMode}
+                                  {sub.batch ? ` · ${sub.batch}` : ''}
+                                </p>
                               </div>
-                              <span
-                                className={`px-2 py-1 text-xs font-semibold tabular-nums border shrink-0 whitespace-nowrap ${
-                                  isComplete
-                                    ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                                    : isActive
-                                    ? 'border-[#0B6E79] bg-white text-[#08545D]'
-                                    : 'border-slate-300 bg-[#EDF1F5] text-slate-700'
-                                }`}
-                              >
-                                {answeredCount}/{questions.length} answered
-                              </span>
+                              <StatusPill tone={isComplete ? 'green' : isActive ? 'teal' : 'neutral'}>
+                                <span className="tabular-nums">
+                                  {answeredCount}/{questions.length}
+                                </span>
+                              </StatusPill>
                             </button>
                           </li>
                         );
                       })}
-
-                      {/* Review & Submit navigation row */}
                       <li>
                         <button
                           type="button"
-                          onClick={() => setActiveIndex(subjects.length)}
+                          onClick={() => goToStep(subjects.length)}
                           aria-current={isReviewPage ? 'step' : undefined}
-                          className={`w-full min-h-[52px] px-4 py-3 text-left flex items-center justify-between gap-3 font-medium transition-colors cursor-pointer ${
+                          className={`w-full min-h-[56px] px-4 py-3 text-left flex items-center justify-between gap-3 font-semibold transition-colors cursor-pointer ${
                             isReviewPage
-                              ? 'bg-[#0B6E79] text-white'
-                              : 'bg-slate-50 hover:bg-slate-100 text-[#0F1B2D]'
+                              ? 'bg-[#0E6E78] text-white'
+                              : 'bg-[#F4F7FA] hover:bg-[#EDF1F6] text-[#101A2E]'
                           }`}
                         >
-                          <span className="text-sm font-heading font-semibold">Review and submit</span>
+                          <span className="text-[14px]">Review and submit</span>
                           <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                         </button>
                       </li>
                     </ul>
-                  </nav>
+                  </Panel>
+                </nav>
 
-                  {/* Right Column: Active Subject OR Final Review & Submit */}
-                  <section className="lg:col-span-8 bg-white border border-slate-300 p-5 sm:p-7">
+                {/* Active Teacher Card or Review Step */}
+                <div
+                  className="lg:col-span-8 min-w-0"
+                  onTouchStart={handleTouchStart}
+                  onTouchEnd={handleTouchEnd}
+                >
+                  <AnimatePresence mode="wait" initial={false}>
                     {!isReviewPage && currentSubject ? (
-                      <div>
-                        <div className="pb-5 border-b border-slate-200 flex flex-wrap items-start justify-between gap-3">
-                          <div>
-                            <p className="text-xs font-medium text-[#0B6E79] uppercase tracking-wider">
-                              Subject {activeIndex + 1} of {subjects.length} · {currentSubject.subjectCode}
-                            </p>
-                            <h2 className="font-heading text-xl sm:text-2xl font-bold text-[#0F1B2D] mt-1">
-                              {currentSubject.subjectName}
-                            </h2>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-slate-700">
-                               <p>
-                                 Faculty: <strong className="text-[#0F1B2D]">{currentSubject.teacherName}</strong>{' '}
-                                 <span className="text-slate-500">({currentSubject.teacherDesignation})</span>
-                               </p>
-                              {currentSubject.batch && (
-                                <span className="border border-violet-600 bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-800">
-                                  {currentSubject.batch}
-                                </span>
-                              )}
-                              <span className="border border-[#0B6E79] bg-[#E6F2F3] px-2 py-0.5 text-xs font-semibold text-[#08545D]">
-                                {currentSubject.teachingMode}
-                              </span>
+                      <motion.section
+                        key={currentSubject.assignmentId}
+                        initial={{ opacity: 0, x: slideDirection * 32 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: -slideDirection * 24 }}
+                        transition={SPRING_SNAPPY}
+                      >
+                        <Panel className="p-5 sm:p-8">
+                          {/* Teacher identity header */}
+                          <div className="pb-6 border-b border-[#101A2E]/[0.07] flex flex-wrap items-center justify-between gap-4">
+                            <div className="flex items-center gap-4 min-w-0">
+                              <InitialsAvatar name={currentSubject.teacherName} size="lg" tone="navy" />
+                              <div className="min-w-0">
+                                <p className="text-[12px] font-medium text-[#0E6E78] tabular-nums">
+                                  Teacher {activeIndex + 1} of {subjects.length} · {currentSubject.subjectCode}
+                                </p>
+                                <h1 className="font-heading text-[22px] sm:text-[26px] font-bold text-[#101A2E] leading-tight mt-0.5 truncate">
+                                  {currentSubject.teacherName}
+                                </h1>
+                                <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[#101A2E]/65">
+                                  <span>{currentSubject.subjectName}</span>
+                                  {currentSubject.batch && (
+                                    <StatusPill tone="purple">{currentSubject.batch}</StatusPill>
+                                  )}
+                                  <StatusPill tone="teal">{currentSubject.teachingMode}</StatusPill>
+                                </div>
+                              </div>
                             </div>
+
+                            <StatusPill
+                              tone={
+                                getSubjectAnsweredCount(currentSubject.assignmentId) === questions.length
+                                  ? 'green'
+                                  : 'neutral'
+                              }
+                            >
+                              <span className="tabular-nums">
+                                {getSubjectAnsweredCount(currentSubject.assignmentId)}/{questions.length} answered
+                              </span>
+                            </StatusPill>
                           </div>
-                          <span className="px-3 py-1.5 border border-slate-300 bg-[#EDF1F5] text-xs font-semibold text-[#0F1B2D] tabular-nums whitespace-nowrap">
-                            {getSubjectAnsweredCount(currentSubject.assignmentId)}/{questions.length} answered
-                          </span>
-                        </div>
 
-                        {/* Questions */}
-                        <div className="divide-y divide-slate-200">
-                          {questions.map((q, qIdx) => {
-                            const selectedVal = answers[currentSubject.assignmentId]?.[q.id];
-                            return (
-                              <fieldset key={q.id} className="py-5">
-                                <legend className="text-sm sm:text-base font-medium text-[#0F1B2D] leading-snug">
-                                  <span className="font-mono text-xs text-slate-500 mr-2">
-                                    Q{qIdx + 1}.
-                                  </span>
-                                  {q.text}
-                                </legend>
-                                <p className="text-xs text-slate-500 mt-1">{q.category}</p>
-
-                                <div
-                                  role="radiogroup"
-                                  aria-label={`Question ${qIdx + 1}: ${q.text}`}
-                                  className="mt-3.5 grid grid-cols-2 sm:grid-cols-5 gap-2"
-                                >
-                                  {RATING_SCALE.map((opt) => {
-                                    const isSelected = selectedVal === opt.value;
+                          {/* Questions grouped by category */}
+                          <div className="mt-6 space-y-7">
+                            {groupedQuestions.map((group) => (
+                              <div key={group.category} className="space-y-4">
+                                <h2 className="font-heading text-[15px] font-bold text-[#101A2E]/75">
+                                  {group.category}
+                                </h2>
+                                <div className="space-y-4">
+                                  {group.items.map(({ q, index: qIdx }) => {
+                                    const selectedVal = answers[currentSubject.assignmentId]?.[q.id];
                                     return (
-                                      <button
-                                        key={opt.value}
-                                        type="button"
-                                        role="radio"
-                                        aria-checked={isSelected}
-                                        onClick={() =>
-                                          setRating(currentSubject.assignmentId, q.id, opt.value)
-                                        }
-                                        onKeyDown={(e) =>
-                                          handleRadioKeyDown(
-                                            e,
-                                            currentSubject.assignmentId,
-                                            q.id,
-                                            selectedVal
-                                          )
-                                        }
-                                        className={`min-h-[48px] px-2.5 py-2 border text-left sm:text-center flex sm:flex-col items-center justify-between sm:justify-center gap-1 transition-colors cursor-pointer ${
-                                          isSelected
-                                            ? 'bg-[#0B6E79] border-[#0B6E79] text-white'
-                                            : 'bg-white border-slate-300 text-[#0F1B2D] hover:border-[#0B6E79] hover:bg-[#E6F2F3]'
-                                        }`}
+                                      <fieldset
+                                        key={q.id}
+                                        className="rounded-[16px] bg-[#F4F7FA] p-4 sm:p-5"
                                       >
-                                        <span className="font-heading text-sm font-bold tabular-nums">
-                                          {opt.value}
-                                        </span>
-                                        <span className="text-xs font-medium leading-tight">
-                                          {opt.label}
-                                        </span>
-                                      </button>
+                                        <legend className="text-[15px] font-semibold text-[#101A2E] leading-snug">
+                                          <span className="text-[#0E6E78] tabular-nums mr-1.5">
+                                            {qIdx + 1}.
+                                          </span>
+                                          {q.text}
+                                        </legend>
+
+                                        <div
+                                          role="radiogroup"
+                                          aria-label={`Question ${qIdx + 1}: ${q.text}`}
+                                          className="mt-4 grid grid-cols-5 gap-1.5 sm:gap-2"
+                                        >
+                                          {RATING_SCALE.map((opt) => {
+                                            const isSelected = selectedVal === opt.value;
+                                            return (
+                                              <motion.button
+                                                key={opt.value}
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={isSelected}
+                                                whileTap={{ scale: 0.94 }}
+                                                transition={SPRING_SNAPPY}
+                                                onClick={() =>
+                                                  setRating(currentSubject.assignmentId, q.id, opt.value)
+                                                }
+                                                onKeyDown={(e) =>
+                                                  handleRadioKeyDown(
+                                                    e,
+                                                    currentSubject.assignmentId,
+                                                    q.id,
+                                                    selectedVal
+                                                  )
+                                                }
+                                                className={`min-h-[58px] sm:min-h-[62px] px-1.5 sm:px-2.5 py-2 rounded-[12px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                                                  isSelected
+                                                    ? 'bg-[#0E6E78] text-white shadow-[0_6px_16px_-6px_rgba(14,110,120,0.65)]'
+                                                    : 'bg-white text-[#101A2E] hover:bg-[#E4F1F2] hover:text-[#0A565E]'
+                                                }`}
+                                              >
+                                                <span className="font-heading text-[18px] font-bold leading-none tabular-nums">
+                                                  {opt.value}
+                                                </span>
+                                                <span
+                                                  className={`text-[10px] sm:text-[11px] font-medium leading-tight text-center ${
+                                                    isSelected ? 'text-white/90' : 'text-[#101A2E]/60'
+                                                  }`}
+                                                >
+                                                  {opt.label}
+                                                </span>
+                                              </motion.button>
+                                            );
+                                          })}
+                                        </div>
+                                      </fieldset>
                                     );
                                   })}
                                 </div>
-                              </fieldset>
-                            );
-                          })}
-                        </div>
-
-                        {/* Optional Comment Box per Teacher */}
-                        <div className="pt-5 border-t border-slate-200">
-                          <label
-                            htmlFor={`comment-${currentSubject.assignmentId}`}
-                            className="block text-sm font-medium text-[#0F1B2D] mb-1.5"
-                          >
-                            Optional Comment for {currentSubject.teacherName}
-                          </label>
-                          <textarea
-                            id={`comment-${currentSubject.assignmentId}`}
-                            rows={3}
-                            maxLength={500}
-                            value={comments[currentSubject.assignmentId] ?? ''}
-                            onChange={(e) =>
-                              setComments((prev) => ({
-                                ...prev,
-                                [currentSubject.assignmentId]: e.target.value,
-                              }))
-                            }
-                            placeholder="Share constructive feedback on teaching style, pace, or lab guidance (optional)..."
-                            className="w-full p-3 bg-white border border-slate-400 text-sm text-[#0F1B2D] placeholder:text-slate-400 focus:border-[#0B6E79]"
-                          />
-                          <p className="text-xs text-slate-500 mt-1 text-right tabular-nums">
-                            {(comments[currentSubject.assignmentId] ?? '').length}/500 characters
-                          </p>
-                        </div>
-
-                        {/* Back / Next Footer */}
-                        <div className="mt-6 pt-5 border-t border-slate-200 flex items-center justify-between gap-3">
-                          <button
-                            type="button"
-                            disabled={activeIndex === 0}
-                            onClick={() => {
-                              setActiveIndex((prev) => Math.max(0, prev - 1));
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }}
-                            className="min-h-[44px] px-4 py-2.5 border border-slate-400 bg-white text-[#0F1B2D] text-sm font-medium hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-2 cursor-pointer"
-                          >
-                            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                            <span>Back</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActiveIndex((prev) => Math.min(subjects.length, prev + 1));
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }}
-                            className="min-h-[44px] px-5 py-2.5 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                          >
-                            <span>
-                              {activeIndex === subjects.length - 1
-                                ? 'Review and submit'
-                                : 'Next subject'}
-                            </span>
-                            <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      /* Final Review and Submit Page */
-                      <div>
-                        <div className="pb-5 border-b border-slate-200">
-                          <p className="text-xs font-medium text-[#0B6E79] uppercase tracking-wider">
-                            Final Verification
-                          </p>
-                          <h2 className="font-heading text-xl sm:text-2xl font-bold text-[#0F1B2D] mt-1">
-                            Review and Submit Evaluation
-                          </h2>
-                          <p className="text-sm text-slate-600 mt-1">
-                            Verify each teacher&apos;s summary below. Once submitted, this evaluation cannot be reopened.
-                          </p>
-                        </div>
-
-                        {!allQuestionsAnswered && (
-                          <div
-                            role="status"
-                            className="mt-5 p-4 border border-amber-700 bg-amber-50 text-amber-950 text-sm flex items-start gap-2.5"
-                          >
-                            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-amber-800" aria-hidden="true" />
-                            <span>
-                              You have answered <strong>{totalAnswered}</strong> of{' '}
-                              <strong>{totalQuestions}</strong> questions. Complete every subject before submitting.
-                            </span>
-                          </div>
-                        )}
-
-                        {submitError && (
-                          <div
-                            role="alert"
-                            className="mt-5 p-4 border border-red-700 bg-red-50 text-red-900 text-sm flex items-start gap-2.5"
-                          >
-                            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
-                            <span>{submitError}</span>
-                          </div>
-                        )}
-
-                        <div className="mt-5 divide-y divide-slate-200 border border-slate-200">
-                          {subjects.map((sub, idx) => {
-                            const answeredCount = getSubjectAnsweredCount(sub.assignmentId);
-                            const complete = answeredCount === questions.length;
-                            const avg = getSubjectAverage(sub.assignmentId);
-                            const commentText = comments[sub.assignmentId]?.trim();
-
-                            return (
-                              <div
-                                key={sub.assignmentId}
-                                className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
-                              >
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                      <h3 className="font-heading text-base font-semibold text-[#0F1B2D]">
-                                        {sub.teacherName}
-                                      </h3>
-                                     {sub.batch && (
-                                       <span className="border border-violet-600 bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-800">
-                                         {sub.batch}
-                                       </span>
-                                     )}
-                                     <span className="border border-[#0B6E79] bg-[#E6F2F3] px-2 py-0.5 text-xs font-semibold text-[#08545D]">
-                                       {sub.teachingMode}
-                                     </span>
-                                     <span
-                                      className={`px-2 py-0.5 text-xs font-semibold tabular-nums border ${
-                                        complete
-                                          ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                                          : 'border-amber-700 bg-amber-50 text-amber-900'
-                                      }`}
-                                    >
-                                      {answeredCount}/{questions.length} answered
-                                    </span>
-                                  </div>
-                                  <p className="text-sm text-slate-600 mt-0.5">
-                                    {sub.subjectCode} · {sub.subjectName}
-                                  </p>
-                                  {commentText && (
-                                    <p className="text-xs text-slate-700 mt-2 bg-[#EDF1F5] border border-slate-200 px-3 py-2">
-                                      Comment: &ldquo;{commentText}&rdquo;
-                                    </p>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
-                                  <div className="text-left sm:text-right">
-                                    <span className="text-xs text-slate-500 block">Average</span>
-                                    <span className="font-heading text-lg font-bold text-[#0F1B2D] tabular-nums">
-                                      {avg !== null ? `${avg.toFixed(2)} / 5` : '—'}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setActiveIndex(idx);
-                                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                                    }}
-                                    className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-[#0F1B2D] text-sm font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <Edit3 className="w-4 h-4" aria-hidden="true" />
-                                    <span>Edit</span>
-                                  </button>
-                                </div>
                               </div>
-                            );
-                          })}
-                        </div>
+                            ))}
+                          </div>
 
-                        <div className="mt-6 pt-5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                          <button
-                            type="button"
-                            onClick={() => setActiveIndex(subjects.length - 1)}
-                            className="min-h-[44px] px-4 py-2.5 border border-slate-400 bg-white text-[#0F1B2D] text-sm font-medium hover:bg-slate-50 inline-flex items-center gap-2 cursor-pointer"
-                          >
-                            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-                            <span>Back to last subject</span>
-                          </button>
+                          {/* Optional comment */}
+                          <div className="mt-7 pt-6 border-t border-[#101A2E]/[0.07]">
+                            <label
+                              htmlFor={`comment-${currentSubject.assignmentId}`}
+                              className="block text-[14px] font-semibold text-[#101A2E] mb-2"
+                            >
+                              Optional comment for {currentSubject.teacherName}
+                            </label>
+                            <textarea
+                              id={`comment-${currentSubject.assignmentId}`}
+                              rows={3}
+                              maxLength={500}
+                              value={comments[currentSubject.assignmentId] ?? ''}
+                              onChange={(e) =>
+                                setComments((prev) => ({
+                                  ...prev,
+                                  [currentSubject.assignmentId]: e.target.value,
+                                }))
+                              }
+                              placeholder="Share constructive feedback on teaching style, pace, or lab guidance…"
+                              className="w-full rounded-[12px] p-3.5 bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[14px] text-[#101A2E] placeholder:text-[#101A2E]/40 focus:bg-white focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none transition-all resize-y"
+                            />
+                            <p className="text-[12px] text-[#101A2E]/50 mt-1.5 text-right tabular-nums">
+                              {(comments[currentSubject.assignmentId] ?? '').length}/500 characters
+                            </p>
+                          </div>
 
-                          <button
-                            type="button"
-                            disabled={!allQuestionsAnswered || submitting}
-                            onClick={handleFinalSubmit}
-                            className="min-h-[48px] px-6 py-3 bg-[#0B6E79] hover:bg-[#08545D] disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
-                          >
-                            {allQuestionsAnswered ? (
-                              <Check className="w-4 h-4" aria-hidden="true" />
-                            ) : (
-                              <Send className="w-4 h-4" aria-hidden="true" />
-                            )}
-                            <span>
-                              {submitting ? 'Submitting evaluation...' : 'Submit Final Evaluation'}
-                            </span>
-                          </button>
-                        </div>
-                      </div>
+                          {/* Footer navigation */}
+                          <div className="mt-6 pt-5 border-t border-[#101A2E]/[0.07] flex items-center justify-between gap-3">
+                            <Button
+                              variant="secondary"
+                              disabled={activeIndex === 0}
+                              onClick={() => goToStep(activeIndex - 1)}
+                            >
+                              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                              <span>Back</span>
+                            </Button>
+
+                            <Button variant="primary" onClick={() => goToStep(activeIndex + 1)}>
+                              <span>
+                                {activeIndex === subjects.length - 1
+                                  ? 'Review and submit'
+                                  : 'Next teacher'}
+                              </span>
+                              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </Panel>
+                      </motion.section>
+                    ) : (
+                      <motion.section
+                        key="review-step"
+                        initial={{ opacity: 0, x: slideDirection * 32 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: -slideDirection * 24 }}
+                        transition={SPRING_SNAPPY}
+                      >
+                        <Panel className="p-5 sm:p-8">
+                          <div className="pb-5 border-b border-[#101A2E]/[0.07]">
+                            <p className="text-[12px] font-medium text-[#0E6E78]">Final check</p>
+                            <h1 className="font-heading text-[24px] sm:text-[28px] font-bold text-[#101A2E] mt-0.5 leading-tight">
+                              Review and submit
+                            </h1>
+                            <p className="text-[14px] text-[#101A2E]/65 mt-1.5">
+                              Verify every teacher below. Once submitted, this evaluation is anonymous and cannot be reopened.
+                            </p>
+                          </div>
+
+                          {!allQuestionsAnswered && (
+                            <div
+                              role="status"
+                              className="mt-5 rounded-[14px] bg-[#F3EEFA] px-4 py-3.5 text-[#5B358D] text-[14px] flex items-start gap-2.5"
+                            >
+                              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                              <span>
+                                You have answered <strong className="tabular-nums">{totalAnswered}</strong> of{' '}
+                                <strong className="tabular-nums">{totalQuestions}</strong> questions. Complete every teacher before submitting.
+                              </span>
+                            </div>
+                          )}
+
+                          {submitError && (
+                            <div
+                              role="alert"
+                              className="mt-5 rounded-[14px] bg-[#FEF3F2] px-4 py-3.5 text-[#B42318] text-[14px] flex items-start gap-2.5"
+                            >
+                              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                              <span>{submitError}</span>
+                            </div>
+                          )}
+
+                          <div className="mt-5 rounded-[16px] bg-[#F4F7FA] divide-y divide-[#101A2E]/[0.06] overflow-hidden">
+                            {subjects.map((sub, idx) => {
+                              const answeredCount = getSubjectAnsweredCount(sub.assignmentId);
+                              const complete = answeredCount === questions.length;
+                              const avg = getSubjectAverage(sub.assignmentId);
+                              const commentText = comments[sub.assignmentId]?.trim();
+
+                              return (
+                                <div
+                                  key={sub.assignmentId}
+                                  className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                                >
+                                  <div className="min-w-0 flex items-start gap-3">
+                                    <InitialsAvatar name={sub.teacherName} size="md" />
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <h2 className="font-heading text-[16px] font-bold text-[#101A2E]">
+                                          {sub.teacherName}
+                                        </h2>
+                                        {sub.batch && <StatusPill tone="purple">{sub.batch}</StatusPill>}
+                                        <StatusPill tone="teal">{sub.teachingMode}</StatusPill>
+                                        <StatusPill tone={complete ? 'green' : 'red'}>
+                                          <span className="tabular-nums">
+                                            {answeredCount}/{questions.length}
+                                          </span>
+                                        </StatusPill>
+                                      </div>
+                                      <p className="text-[13px] text-[#101A2E]/60 mt-0.5">
+                                        {sub.subjectCode} · {sub.subjectName}
+                                      </p>
+                                      {commentText && (
+                                        <p className="text-[13px] text-[#101A2E]/75 mt-2 bg-white rounded-[10px] px-3 py-2">
+                                          &ldquo;{commentText}&rdquo;
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0 pl-13 sm:pl-0">
+                                    <div className="text-left sm:text-right">
+                                      <span className="text-[11px] text-[#101A2E]/50 block">Average</span>
+                                      <span className="font-heading text-[18px] font-bold text-[#101A2E] tabular-nums">
+                                        {avg !== null ? `${avg.toFixed(2)} / 5` : '—'}
+                                      </span>
+                                    </div>
+                                    <Button
+                                      variant="secondary"
+                                      size="sm"
+                                      onClick={() => goToStep(idx)}
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                                      <span>Edit</span>
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="mt-6 pt-5 border-t border-[#101A2E]/[0.07] flex flex-wrap items-center justify-between gap-3">
+                            <Button
+                              variant="secondary"
+                              onClick={() => goToStep(subjects.length - 1)}
+                            >
+                              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                              <span>Back to last teacher</span>
+                            </Button>
+
+                            <Button
+                              variant="primary"
+                              size="lg"
+                              disabled={!allQuestionsAnswered || submitting}
+                              loading={submitting}
+                              loadingLabel="Submitting evaluation…"
+                              onClick={handleFinalSubmit}
+                            >
+                              {allQuestionsAnswered ? (
+                                <Check className="w-4 h-4" aria-hidden="true" />
+                              ) : (
+                                <Send className="w-4 h-4" aria-hidden="true" />
+                              )}
+                              <span>Submit final evaluation</span>
+                            </Button>
+                          </div>
+                        </Panel>
+                      </motion.section>
                     )}
-                  </section>
+                  </AnimatePresence>
                 </div>
               </div>
             )}

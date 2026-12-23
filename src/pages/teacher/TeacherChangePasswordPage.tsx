@@ -106,9 +106,9 @@ export function TeacherChangePasswordPage() {
                     initial={{ opacity: 0, y: -6 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -6 }}
-                    className="rounded-[14px] bg-[#FCECEB] px-4 py-3 text-[#7F1D1D] text-[14px] flex items-start gap-2.5"
+                    className="rounded-[14px] bg-[#FEF3F2] px-4 py-3 text-[#B42318] text-[14px] flex items-start gap-2.5"
                   >
-                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#B91C1C]" aria-hidden="true" />
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#B42318]" aria-hidden="true" />
                     <span>{error}</span>
                   </motion.div>
                 )}

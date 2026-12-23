@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Copy,
   Download,
@@ -11,8 +12,8 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { api, ImportedStudentCredential } from '../../services/api';
-import { AcademicClass, StudentImportRow, StudentRecord } from '../../types';
+import { api, type ImportedStudentCredential } from '../../services/api';
+import type { AcademicClass, StudentImportRow, StudentRecord } from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
 import {
   ROLL_NUMBER_ERROR_MESSAGE,
@@ -20,6 +21,14 @@ import {
   ROLL_NUMBER_MIN_LENGTH,
   ROLL_NUMBER_PATTERN,
 } from '../../../shared/rollNumber';
+import {
+  Button,
+  LargePageHeader,
+  Panel,
+  SelectField,
+  Sheet,
+  StatusPill,
+} from '../../components/ui';
 
 export function AdminStudentsPage() {
   const [students, setStudents] = useState<Array<Omit<StudentRecord, 'password'>>>([]);
@@ -31,8 +40,8 @@ export function AdminStudentsPage() {
   const [classFilter, setClassFilter] = useState('ALL');
   const [batchFilter, setBatchFilter] = useState('ALL');
 
-  // Excel upload preview & error report state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [uploadFilename, setUploadFilename] = useState<string>('');
   const [previewRows, setPreviewRows] = useState<StudentImportRow[] | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -88,7 +97,8 @@ export function AdminStudentsPage() {
   }, [students, search, classFilter, batchFilter]);
 
   const batches = useMemo(
-    () => [...new Set(students.flatMap((student) => (student.batch ? [student.batch] : [])))].sort(),
+    () =>
+      [...new Set(students.flatMap((student) => (student.batch ? [student.batch] : [])))].sort(),
     [students]
   );
 
@@ -97,7 +107,7 @@ export function AdminStudentsPage() {
     const seenRolls = new Set<string>();
 
     return rawRows.map((raw, index) => {
-      const rowNumber = index + 2; // Excel header is row 1
+      const rowNumber = index + 2;
       const rollNumber = String(
         raw.rollNumber ?? raw['Roll Number'] ?? raw['roll_number'] ?? raw.RollNo ?? ''
       )
@@ -107,7 +117,8 @@ export function AdminStudentsPage() {
       const className = String(raw.className ?? raw['Class Name'] ?? raw.Class ?? '').trim();
       const semester = String(raw.semester ?? raw.Semester ?? '').trim();
       const batchValue = String(raw.batch ?? raw.Batch ?? '').trim().toUpperCase();
-      const rawAtt = raw.attendancePercent ?? raw['Attendance %'] ?? raw.Attendance ?? raw.attendance;
+      const rawAtt =
+        raw.attendancePercent ?? raw['Attendance %'] ?? raw.Attendance ?? raw.attendance;
       const attendancePercent = Number(rawAtt);
 
       const rowErrors: string[] = [];
@@ -151,16 +162,16 @@ export function AdminStudentsPage() {
         className: className || '—',
         semester: semester || '—',
         batch: batchValue || null,
-        attendancePercent: Number.isNaN(attendancePercent) ? 0 : Math.round(attendancePercent * 10) / 10,
+        attendancePercent: Number.isNaN(attendancePercent)
+          ? 0
+          : Math.round(attendancePercent * 10) / 10,
         valid: rowErrors.length === 0,
         errors: rowErrors,
       };
     });
   }
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function processFile(file: File) {
     setParseError(null);
     setImportNotice(null);
     setImportWarnings([]);
@@ -186,6 +197,18 @@ export function AdminStudentsPage() {
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  }
+
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (file) void processFile(file);
+  }
+
+  function handleDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) void processFile(file);
   }
 
   function handleDownloadTemplate() {
@@ -235,7 +258,9 @@ export function AdminStudentsPage() {
   function handleDownloadLoginSheet() {
     if (credentials.length === 0) return;
     const rows = [...credentials]
-      .sort((a, b) => a.className.localeCompare(b.className) || a.rollNumber.localeCompare(b.rollNumber))
+      .sort(
+        (a, b) => a.className.localeCompare(b.className) || a.rollNumber.localeCompare(b.rollNumber)
+      )
       .map((credential) => ({
         Name: credential.name,
         'Roll No': credential.rollNumber,
@@ -249,8 +274,8 @@ export function AdminStudentsPage() {
           credential.minAttendance === null
             ? 'No form yet'
             : credential.attendancePercent >= credential.minAttendance
-              ? 'Yes'
-              : 'No',
+            ? 'Yes'
+            : 'No',
       }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -290,7 +315,6 @@ export function AdminStudentsPage() {
     try {
       const { credentials: newCredentials, importedCount, updatedCount, skipped, warnings } =
         await api.importStudentsAttendance(previewRows);
-      // An update-only import should leave any unsaved login sheet available.
       if (newCredentials.length > 0) {
         setCredentials(newCredentials);
       }
@@ -317,58 +341,79 @@ export function AdminStudentsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-heading text-2xl sm:text-3xl font-bold text-[#0F1B2D]">
-          Students and Attendance
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Upload semester attendance spreadsheets (.xlsx / .csv) with row-level validation before importing.
-        </p>
-      </div>
+      <LargePageHeader
+        title="Students and attendance"
+        subtitle="Upload semester attendance spreadsheets with row-level validation before importing."
+      />
 
-      {/* Excel Upload Panel */}
-      <section aria-labelledby="excel-upload-heading" className="bg-white border border-slate-300 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      {/* Drag-and-drop Excel Upload Panel */}
+      <Panel className="p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
           <div>
-            <h2 id="excel-upload-heading" className="font-heading text-lg font-semibold text-[#0F1B2D] flex items-center gap-2">
-              <FileSpreadsheet className="w-5 h-5 text-[#0B6E79]" aria-hidden="true" />
-              <span>Excel Attendance Upload</span>
+            <h2
+              id="excel-upload-heading"
+              className="font-heading text-[18px] font-bold text-[#101A2E] flex items-center gap-2"
+            >
+              <FileSpreadsheet className="w-5 h-5 text-[#0E6E78]" aria-hidden="true" />
+              <span>Excel attendance upload</span>
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 mt-1">
-              Required columns: <span className="font-mono">rollNumber</span>,{' '}
-              <span className="font-mono">name</span>, <span className="font-mono">className</span>,{' '}
-              <span className="font-mono">semester</span>,{' '}
-              <span className="font-mono">attendancePercent</span>. Optional:{' '}
-              <span className="font-mono">batch</span>
+            <p className="text-[13px] text-[#101A2E]/65 mt-1 leading-relaxed">
+              Required columns: rollNumber, name, className, semester, attendancePercent. Optional:
+              batch.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2 cursor-pointer"
-            >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Template .xlsx</span>
-            </button>
+          <Button variant="secondary" onClick={handleDownloadTemplate} className="shrink-0">
+            <Download className="w-4 h-4" aria-hidden="true" />
+            <span>Template .xlsx</span>
+          </Button>
+        </div>
 
-            <label className="min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer">
-              <Upload className="w-4 h-4" aria-hidden="true" />
-              <span>Upload Excel / CSV</span>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".xlsx,.xls,.csv"
-                onChange={handleFileChange}
-                className="sr-only"
-              />
-            </label>
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={handleDrop}
+          className={`rounded-[16px] border-2 border-dashed p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-4 transition-colors ${
+            dragging
+              ? 'border-[#0E6E78] bg-[#E4F1F2]'
+              : 'border-[#101A2E]/[0.14] bg-[#F4F7FA]'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 text-center sm:text-left flex-col sm:flex-row">
+            <span className="w-11 h-11 rounded-[12px] bg-white text-[#0E6E78] shadow-panel flex items-center justify-center shrink-0">
+              <Upload className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <div>
+              <p className="text-[14px] font-semibold text-[#101A2E]">
+                Drop your attendance spreadsheet here, or browse
+              </p>
+              <p className="text-[12px] text-[#101A2E]/55 mt-0.5">
+                Supports .xlsx, .xls, and .csv files
+              </p>
+            </div>
           </div>
+
+          <label className="min-h-[44px] px-4 rounded-[12px] bg-[#0E6E78] hover:bg-[#0A565E] text-white text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors shrink-0">
+            <Upload className="w-4 h-4" aria-hidden="true" />
+            <span>Upload Excel / CSV</span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleFileChange}
+              className="sr-only"
+            />
+          </label>
         </div>
 
         {parseError && (
-          <div role="alert" className="p-4 border border-red-700 bg-red-50 text-red-900 text-sm">
+          <div
+            role="alert"
+            className="rounded-[14px] bg-[#FEF3F2] px-4 py-3.5 text-[#B42318] text-[14px]"
+          >
             {parseError}
           </div>
         )}
@@ -376,20 +421,23 @@ export function AdminStudentsPage() {
         {importNotice && (
           <div
             role="status"
-            className="p-4 border border-emerald-700 bg-emerald-50 text-emerald-950 text-sm flex items-center gap-2.5"
+            className="rounded-[14px] bg-[#E8F5ED] px-4 py-3.5 text-[#17643A] text-[14px] flex items-center gap-2.5"
           >
-            <CheckCircle2 className="w-5 h-5 text-emerald-800 shrink-0" aria-hidden="true" />
+            <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
             <span>{importNotice}</span>
           </div>
         )}
 
         {importWarnings.length > 0 && (
-          <div role="status" className="p-4 border border-amber-700 bg-amber-50 text-amber-950 text-sm">
-            <p className="font-semibold flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-              Batch warnings ({importWarnings.length})
+          <div
+            role="status"
+            className="rounded-[14px] bg-[#F3EEFA] p-4 text-[#5B358D] text-[13px] space-y-2"
+          >
+            <p className="font-semibold flex items-center gap-2 text-[14px]">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Batch warnings ({importWarnings.length})</span>
             </p>
-            <ul className="mt-2 space-y-1 font-mono text-xs">
+            <ul className="space-y-1 tabular-nums">
               {importWarnings.map((warning) => (
                 <li key={`${warning.rowNumber}-${warning.rollNumber}`}>
                   Row {warning.rowNumber} ({warning.rollNumber}): {warning.message}
@@ -400,80 +448,66 @@ export function AdminStudentsPage() {
         )}
 
         {credentials.length > 0 && (
-          <div className="p-4 border border-amber-600 bg-amber-50 text-amber-950 space-y-3">
-            <p className="text-sm font-semibold">
-              {credentials.length} new student account{credentials.length === 1 ? '' : 's'} created. Download the
-              login sheet now. Passwords are shown only once.
+          <div className="rounded-[16px] bg-[#E4F1F2] p-4 text-[#0A565E] space-y-3">
+            <p className="text-[14px] font-semibold text-[#101A2E]">
+              {credentials.length} new student account{credentials.length === 1 ? '' : 's'} created.
+              Download the login sheet now — passwords are shown only once.
             </p>
             <div className="flex flex-wrap gap-2.5">
-              <button
-                type="button"
-                onClick={handleDownloadLoginSheet}
-                className="min-h-[44px] px-4 py-2 bg-[#0F1B2D] hover:bg-[#1A2B45] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-              >
+              <Button variant="navy" onClick={handleDownloadLoginSheet}>
                 <Download className="w-4 h-4" aria-hidden="true" />
                 <span>Download login sheet (Excel)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setCredentials([])}
-                className="min-h-[44px] px-4 py-2 border border-amber-700 bg-white hover:bg-amber-100 text-sm font-medium cursor-pointer"
-              >
+              </Button>
+              <Button variant="secondary" onClick={() => setCredentials([])}>
                 I have saved it
-              </button>
+              </Button>
             </div>
           </div>
         )}
 
-        {/* Preview & Error Report */}
         {previewRows && (
-          <div className="border-t border-slate-200 pt-5 space-y-5">
+          <div className="border-t border-[#101A2E]/[0.07] pt-5 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="font-heading text-base font-bold text-[#0F1B2D]">
-                  Import Preview: <span className="font-mono text-sm">{uploadFilename}</span>
+                <h3 className="font-heading text-[17px] font-bold text-[#101A2E]">
+                  Import preview: {uploadFilename}
                 </h3>
-                <p className="text-xs sm:text-sm text-slate-600 mt-0.5 tabular-nums">
+                <p className="text-[13px] text-[#101A2E]/60 mt-0.5 tabular-nums">
                   {previewRows.length} rows scanned ·{' '}
-                  <strong className="text-emerald-800">{validPreviewCount} valid</strong> ·{' '}
-                  <strong className="text-red-700">{invalidPreviewRows.length} errors</strong>
+                  <strong className="text-[#17643A]">{validPreviewCount} valid</strong> ·{' '}
+                  <strong className="text-[#B42318]">{invalidPreviewRows.length} errors</strong>
                 </p>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => setPreviewRows(null)}
                 aria-label="Discard upload preview"
-                className="min-h-[44px] px-3 py-2 border border-slate-300 text-sm text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
                 <span>Discard</span>
-              </button>
+              </Button>
             </div>
 
-            {/* Error Report Panel */}
             {invalidPreviewRows.length > 0 && (
               <div
                 role="region"
                 aria-label="Spreadsheet validation error report"
-                className="border border-red-700 bg-red-50 p-4 space-y-3"
+                className="rounded-[14px] bg-[#FEF3F2] p-4 space-y-3 text-[#B42318]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-red-900 font-semibold text-sm">
+                  <div className="flex items-center gap-2 font-semibold text-[14px]">
                     <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Error Report ({invalidPreviewRows.length} rows excluded from import)</span>
+                    <span>Error report ({invalidPreviewRows.length} rows excluded)</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleDownloadErrorReport}
-                    className="min-h-[44px] px-3 py-1.5 border border-red-700 bg-white text-red-900 text-xs font-semibold hover:bg-red-100 inline-flex items-center gap-1.5 cursor-pointer"
-                  >
+                  <Button variant="secondary" size="sm" onClick={handleDownloadErrorReport}>
                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Download Error CSV</span>
-                  </button>
+                    <span>Download error CSV</span>
+                  </Button>
                 </div>
-                <ul className="space-y-1.5 text-xs sm:text-sm text-red-950">
+                <ul className="space-y-1 text-[12px] tabular-nums">
                   {invalidPreviewRows.map((row) => (
-                    <li key={row.rowNumber} className="font-mono">
+                    <li key={row.rowNumber}>
                       Row {row.rowNumber} ({row.rollNumber}): {row.errors.join(' · ')}
                     </li>
                   ))}
@@ -481,38 +515,48 @@ export function AdminStudentsPage() {
               </div>
             )}
 
-            {/* Preview Table */}
-            <div className="overflow-x-auto border border-slate-300">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead className="bg-[#EDF1F5] border-b border-slate-300 text-xs uppercase text-slate-700">
+            <div className="rounded-[16px] border border-[#101A2E]/[0.08] overflow-x-auto max-h-[420px]">
+              <table className="w-full text-left border-collapse text-[13px]">
+                <thead className="sticky top-0 bg-[#F4F7FA] text-[12px] font-semibold text-[#101A2E]/60 z-10">
                   <tr>
-                    <th className="py-2.5 px-3 font-semibold">Row</th>
-                    <th className="py-2.5 px-3 font-semibold">Roll No</th>
-                    <th className="py-2.5 px-3 font-semibold">Student Name</th>
-                    <th className="py-2.5 px-3 font-semibold">Class</th>
-                    <th className="py-2.5 px-3 font-semibold">Semester</th>
-                    <th className="py-2.5 px-3 font-semibold">Batch</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Attendance %</th>
-                    <th className="py-2.5 px-3 font-semibold">Validation</th>
+                    <th className="py-3 px-3.5">Row</th>
+                    <th className="py-3 px-3.5">Roll no</th>
+                    <th className="py-3 px-3.5">Student name</th>
+                    <th className="py-3 px-3.5">Class</th>
+                    <th className="py-3 px-3.5">Semester</th>
+                    <th className="py-3 px-3.5">Batch</th>
+                    <th className="py-3 px-3.5 text-right">Attendance</th>
+                    <th className="py-3 px-3.5">Validation</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
+                <tbody className="divide-y divide-[#101A2E]/[0.06]">
                   {previewRows.map((row) => (
-                    <tr key={row.rowNumber} className={row.valid ? 'bg-white' : 'bg-red-50/70'}>
-                      <td className="py-2.5 px-3 font-mono text-xs tabular-nums">{row.rowNumber}</td>
-                      <td className="py-2.5 px-3 font-mono text-xs font-semibold">{row.rollNumber}</td>
-                      <td className="py-2.5 px-3">{row.name}</td>
-                      <td className="py-2.5 px-3 text-slate-700">{row.className}</td>
-                      <td className="py-2.5 px-3 text-slate-700">{row.semester}</td>
-                      <td className="py-2.5 px-3 font-mono text-xs text-slate-700">{row.batch ?? '—'}</td>
-                      <td className="py-2.5 px-3 text-right tabular-nums font-medium">
+                    <tr
+                      key={row.rowNumber}
+                      className={row.valid ? 'bg-white' : 'bg-[#FEF3F2]/60'}
+                    >
+                      <td className="py-2.5 px-3.5 tabular-nums text-[#101A2E]/60">
+                        {row.rowNumber}
+                      </td>
+                      <td className="py-2.5 px-3.5 font-semibold text-[#101A2E] tabular-nums">
+                        {row.rollNumber}
+                      </td>
+                      <td className="py-2.5 px-3.5 text-[#101A2E]">{row.name}</td>
+                      <td className="py-2.5 px-3.5 text-[#101A2E]/75">{row.className}</td>
+                      <td className="py-2.5 px-3.5 text-[#101A2E]/75">{row.semester}</td>
+                      <td className="py-2.5 px-3.5 tabular-nums text-[#101A2E]/70">
+                        {row.batch ?? '—'}
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right tabular-nums font-semibold">
                         {row.attendancePercent}%
                       </td>
-                      <td className="py-2.5 px-3 text-xs">
+                      <td className="py-2.5 px-3.5">
                         {row.valid ? (
-                          <span className="text-emerald-800 font-semibold">Valid</span>
+                          <StatusPill tone="green">Valid</StatusPill>
                         ) : (
-                          <span className="text-red-800 font-semibold">{row.errors.join('; ')}</span>
+                          <span className="text-[12px] text-[#B42318] font-medium">
+                            {row.errors.join('; ')}
+                          </span>
                         )}
                       </td>
                     </tr>
@@ -521,27 +565,27 @@ export function AdminStudentsPage() {
               </table>
             </div>
 
-            <div className="flex justify-end gap-3">
-              <button
-                type="button"
+            <div className="flex justify-end">
+              <Button
+                variant="navy"
+                size="lg"
                 disabled={validPreviewCount === 0 || importing}
+                loading={importing}
+                loadingLabel="Importing valid rows…"
                 onClick={handleConfirmImport}
-                className="min-h-[44px] px-5 py-2.5 bg-[#0F1B2D] hover:bg-[#1A2B45] disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
               >
-                {importing
-                  ? 'Importing valid rows...'
-                  : `Confirm Import (${validPreviewCount} valid row${validPreviewCount === 1 ? '' : 's'})`}
-              </button>
+                Confirm import ({validPreviewCount} valid row{validPreviewCount === 1 ? '' : 's'})
+              </Button>
             </div>
           </div>
         )}
-      </section>
+      </Panel>
 
       {/* Filter Toolbar */}
-      <div className="bg-white border border-slate-300 p-4 flex flex-col sm:flex-row gap-3">
+      <Panel className="p-3.5 sm:p-4 flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
           <Search
-            className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2"
+            className="w-4 h-4 text-[#101A2E]/40 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
             aria-hidden="true"
           />
           <input
@@ -549,53 +593,52 @@ export function AdminStudentsPage() {
             aria-label="Search students by name or roll number"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by roll number or student name..."
-            className="w-full min-h-[44px] pl-10 pr-3.5 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
+            placeholder="Search by roll number or student name…"
+            className="w-full min-h-[46px] pl-10 pr-3.5 rounded-[12px] bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[14px] text-[#101A2E] placeholder:text-[#101A2E]/45 focus:bg-white focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none transition-all"
           />
         </div>
-        <select
-          aria-label="Filter students by class"
-          value={classFilter}
-          onChange={(e) => setClassFilter(e.target.value)}
-          className="min-h-[44px] px-3.5 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-        >
-          <option value="ALL">All Classes</option>
-          {classes.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter students by batch"
-          value={batchFilter}
-          onChange={(e) => setBatchFilter(e.target.value)}
-          className="min-h-[44px] px-3.5 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-        >
-          <option value="ALL">All Batches</option>
-          <option value="NONE">No Batch</option>
-          {batches.map((batch) => (
-            <option key={batch} value={batch}>
-              {batch}
-            </option>
-          ))}
-        </select>
-      </div>
+        <div className="w-full sm:w-60 shrink-0">
+          <SelectField
+            ariaLabel="Filter students by class"
+            value={classFilter}
+            onChange={setClassFilter}
+            options={[
+              { value: 'ALL', label: 'All classes' },
+              ...classes.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
+        </div>
+        <div className="w-full sm:w-44 shrink-0">
+          <SelectField
+            ariaLabel="Filter students by batch"
+            value={batchFilter}
+            onChange={setBatchFilter}
+            options={[
+              { value: 'ALL', label: 'All batches' },
+              { value: 'NONE', label: 'No batch' },
+              ...batches.map((b) => ({ value: b, label: `Batch ${b}` })),
+            ]}
+          />
+        </div>
+      </Panel>
 
-      {loading && <LoadingState label="Loading student attendance roster..." rows={5} />}
+      {loading && <LoadingState label="Loading student attendance roster…" rows={5} />}
       {!loading && error && <ErrorState message={error} onRetry={loadStudents} />}
 
       {resetError && (
-        <div role="alert" className="p-4 border border-red-700 bg-red-50 text-red-900 text-sm">
+        <div
+          role="alert"
+          className="rounded-[14px] bg-[#FEF3F2] px-4 py-3.5 text-[#B42318] text-[14px]"
+        >
           {resetError}
         </div>
       )}
 
       {!loading && !error && filteredStudents.length === 0 && (
         <EmptyState
-          title="No Students Found"
+          title="No students found"
           description="No students match your search criteria or class filter."
-          actionLabel="Clear Filters"
+          actionLabel="Clear filters"
           onAction={() => {
             setSearch('');
             setClassFilter('ALL');
@@ -605,122 +648,201 @@ export function AdminStudentsPage() {
       )}
 
       {!loading && !error && filteredStudents.length > 0 && (
-        <div className="bg-white border border-slate-300 overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead className="bg-[#EDF1F5] border-b border-slate-300 text-xs uppercase text-slate-700">
-              <tr>
-                <th className="py-3 px-4 font-semibold">Roll No</th>
-                <th className="py-3 px-4 font-semibold">Student Name</th>
-                <th className="py-3 px-4 font-semibold">Class &amp; Semester</th>
-                <th className="py-3 px-4 font-semibold">Batch</th>
-                <th className="py-3 px-4 font-semibold text-right">Attendance</th>
-                <th className="py-3 px-4 font-semibold">Eligibility (75%)</th>
-                <th className="py-3 px-4 font-semibold">Account</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {filteredStudents.map((stu) => {
-                const eligible = stu.attendancePercent >= 75;
-                return (
-                  <tr key={stu.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-[#0F1B2D]">
-                      {stu.rollNumber}
-                    </td>
-                    <td className="py-3 px-4 font-medium text-[#0F1B2D]">{stu.name}</td>
-                    <td className="py-3 px-4 text-slate-700">
-                      <span>{stu.className}</span>
-                      <span className="text-slate-400 mx-1.5">·</span>
-                      <span className="text-xs text-slate-500">{stu.semester}</span>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-slate-700">
-                      {stu.batch ?? '—'}
-                    </td>
-                    <td className="py-3 px-4 text-right tabular-nums font-semibold text-[#0F1B2D]">
-                      {stu.attendancePercent}%
-                    </td>
-                    <td className="py-3 px-4">
-                      <span
-                        className={`inline-block px-2.5 py-1 text-xs font-semibold border ${
-                          eligible
-                            ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                            : 'border-red-700 bg-red-50 text-red-900'
+        <Panel className="overflow-hidden">
+          {/* Desktop Table with sticky header & inline attendance bars */}
+          <div className="hidden md:block overflow-x-auto max-h-[680px]">
+            <table className="w-full text-left border-collapse text-[14px]">
+              <thead className="sticky top-0 bg-[#F4F7FA] text-[12px] font-semibold text-[#101A2E]/60 z-10">
+                <tr>
+                  <th className="py-3 px-5">Roll no</th>
+                  <th className="py-3 px-4">Student name</th>
+                  <th className="py-3 px-4">Class &amp; semester</th>
+                  <th className="py-3 px-4">Batch</th>
+                  <th className="py-3 px-4">Attendance</th>
+                  <th className="py-3 px-4">Eligibility (75%)</th>
+                  <th className="py-3 px-5 text-right">Account</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#101A2E]/[0.06]">
+                {filteredStudents.map((stu) => {
+                  const eligible = stu.attendancePercent >= 75;
+                  return (
+                    <tr key={stu.id} className="hover:bg-[#F7F9FC] transition-colors">
+                      <td className="py-3.5 px-5 font-semibold text-[#101A2E] tabular-nums whitespace-nowrap">
+                        {stu.rollNumber}
+                      </td>
+                      <td className="py-3.5 px-4 font-medium text-[#101A2E]">{stu.name}</td>
+                      <td className="py-3.5 px-4">
+                        <p className="text-[#101A2E]/85">{stu.className}</p>
+                        <p className="text-[12px] text-[#101A2E]/50">{stu.semester}</p>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        {stu.batch ? (
+                          <StatusPill tone="purple">{stu.batch}</StatusPill>
+                        ) : (
+                          <span className="text-[#101A2E]/40">—</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-2.5 min-w-[120px]">
+                          <div className="flex-1 h-1.5 rounded-full bg-[#EDF1F6] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                eligible ? 'bg-[#0E6E78]' : 'bg-[#B42318]'
+                              }`}
+                              style={{
+                                width: `${Math.min(100, Math.max(0, stu.attendancePercent))}%`,
+                              }}
+                            />
+                          </div>
+                          <span className="tabular-nums font-semibold text-[#101A2E] text-[13px] w-11 text-right">
+                            {stu.attendancePercent}%
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <StatusPill tone={eligible ? 'green' : 'red'}>
+                          {eligible ? 'Eligible' : 'Below min'}
+                        </StatusPill>
+                      </td>
+                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
+                          <span className="text-[12px] text-[#101A2E]/50">
+                            {stu.mustChangePassword ? 'First login pending' : 'Active'}
+                          </span>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => handleResetPassword(stu)}
+                            disabled={resettingId === stu.id}
+                            loading={resettingId === stu.id}
+                            loadingLabel="Resetting…"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Reset password</span>
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile stacked rows */}
+          <div className="md:hidden divide-y divide-[#101A2E]/[0.06]">
+            {filteredStudents.map((stu) => {
+              const eligible = stu.attendancePercent >= 75;
+              return (
+                <div key={stu.id} className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[15px] font-semibold text-[#101A2E] truncate">
+                        {stu.name}
+                      </p>
+                      <p className="text-[12px] text-[#101A2E]/55 tabular-nums mt-0.5">
+                        {stu.rollNumber} · {stu.className} · {stu.semester}
+                      </p>
+                    </div>
+                    <StatusPill tone={eligible ? 'green' : 'red'}>
+                      {eligible ? 'Eligible' : 'Below min'}
+                    </StatusPill>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="flex-1 h-1.5 rounded-full bg-[#EDF1F6] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          eligible ? 'bg-[#0E6E78]' : 'bg-[#B42318]'
                         }`}
-                      >
-                        {eligible ? 'Eligible' : 'Below Minimum'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-600">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <span>{stu.mustChangePassword ? 'First login pending' : 'Active'}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleResetPassword(stu)}
-                          disabled={resettingId === stu.id}
-                          className="min-h-[36px] px-3 py-1.5 border border-slate-400 bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#0F1B2D] inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{resettingId === stu.id ? 'Resetting...' : 'Reset password'}</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                        style={{ width: `${Math.min(100, Math.max(0, stu.attendancePercent))}%` }}
+                      />
+                    </div>
+                    <span className="text-[13px] font-semibold text-[#101A2E] tabular-nums">
+                      {stu.attendancePercent}%
+                    </span>
+                    {stu.batch && <StatusPill tone="purple">{stu.batch}</StatusPill>}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[12px] text-[#101A2E]/50">
+                      {stu.mustChangePassword ? 'First login pending' : 'Active account'}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleResetPassword(stu)}
+                      disabled={resettingId === stu.id}
+                      loading={resettingId === stu.id}
+                      loadingLabel="Resetting…"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Reset password</span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Panel>
       )}
 
-      {resetCredential && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 p-4 flex items-center justify-center">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="reset-password-title"
-            className="w-full max-w-md bg-white border border-slate-300 shadow-xl p-5 sm:p-6 space-y-4"
+      {/* Temporary Password Sheet */}
+      <Sheet
+        open={resetCredential !== null}
+        onClose={() => {
+          setResetCredential(null);
+          setCopied(false);
+        }}
+        title="Temporary password created"
+        description={
+          resetCredential ? `${resetCredential.name} (${resetCredential.rollNumber})` : undefined
+        }
+        maxWidthClass="max-w-md"
+        footer={
+          <Button
+            variant="primary"
+            onClick={() => {
+              setResetCredential(null);
+              setCopied(false);
+            }}
           >
-            <div>
-              <h2 id="reset-password-title" className="font-heading text-xl font-bold text-[#0F1B2D]">
-                Temporary password created
-              </h2>
-              <p className="text-sm text-slate-600 mt-1">
-                {resetCredential.name} ({resetCredential.rollNumber})
-              </p>
-            </div>
-            <p className="text-sm font-semibold text-amber-900 bg-amber-50 border border-amber-600 p-3">
+            Done
+          </Button>
+        }
+      >
+        {resetCredential && (
+          <div className="space-y-4">
+            <p className="rounded-[14px] bg-[#E4F1F2] p-3.5 text-[13px] font-medium text-[#0A565E]">
               This password is shown only once. Copy and share it securely now.
             </p>
-            <div className="flex gap-2">
-              <input
-                readOnly
-                aria-label="Temporary password"
-                value={resetCredential.tempPassword}
-                className="min-h-[44px] flex-1 px-3 border border-slate-400 font-mono text-base tracking-wide"
-              />
-              <button
-                type="button"
-                onClick={handleCopyPassword}
-                className="min-h-[44px] px-4 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Copy className="w-4 h-4" aria-hidden="true" />
+            <div className="flex items-end gap-2">
+              <div className="flex-1 min-w-0">
+                <label
+                  htmlFor="student-temp-pw"
+                  className="block text-[12px] font-medium text-[#101A2E]/65 mb-1.5"
+                >
+                  Temporary password
+                </label>
+                <input
+                  id="student-temp-pw"
+                  readOnly
+                  aria-label="Temporary password"
+                  value={resetCredential.tempPassword}
+                  className="w-full min-h-[46px] px-3.5 rounded-[12px] bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[15px] font-semibold text-[#101A2E] tabular-nums"
+                />
+              </div>
+              <Button variant="secondary" onClick={handleCopyPassword}>
+                {copied ? (
+                  <Check className="w-4 h-4 text-[#17643A]" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-4 h-4" aria-hidden="true" />
+                )}
                 <span>{copied ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={() => {
-                  setResetCredential(null);
-                  setCopied(false);
-                }}
-                className="min-h-[44px] px-4 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium cursor-pointer"
-              >
-                Close
-              </button>
+              </Button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Sheet>
     </div>
   );
 }

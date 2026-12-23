@@ -1,10 +1,112 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Calendar, CheckCircle2, ClipboardList, Lock, ShieldAlert, UserCheck } from 'lucide-react';
+import { motion } from 'motion/react';
+import { ArrowRight, Calendar, ClipboardList, Lock, ShieldAlert, UserCheck } from 'lucide-react';
 import { api, getFeedbackDraft, getStudentSession, setStudentSession } from '../../services/api';
-import { StudentDashboardPayload } from '../../types';
+import type { StudentDashboardPayload } from '../../types';
 import { StudentHeader } from '../../components/StudentHeader';
 import { EmptyState, ErrorState, FeedbackStateBadge, LoadingState } from '../../components/StateBlocks';
+import {
+  AnimatedNumber,
+  DrawnCheckmark,
+  EASE_SETTLE,
+  LargePageHeader,
+  Panel,
+  StatusPill,
+} from '../../components/ui';
+
+function AttendanceRing({
+  percent,
+  minPercent,
+  attended,
+  total,
+}: {
+  percent: number;
+  minPercent: number;
+  attended: number;
+  total: number;
+}) {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const threshold = Math.max(0, Math.min(100, minPercent));
+  const meets = percent >= minPercent;
+
+  const size = 196;
+  const stroke = 14;
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - clamped / 100);
+
+  // Threshold notch coordinates starting from 12 o'clock (-90deg)
+  const angleRad = ((threshold / 100) * 360 - 90) * (Math.PI / 180);
+  const center = size / 2;
+  const innerR = radius - stroke / 2 - 4;
+  const outerR = radius + stroke / 2 + 4;
+  const x1 = center + innerR * Math.cos(angleRad);
+  const y1 = center + innerR * Math.sin(angleRad);
+  const x2 = center + outerR * Math.cos(angleRad);
+  const y2 = center + outerR * Math.sin(angleRad);
+
+  return (
+    <div className="relative inline-flex items-center justify-center">
+      <svg
+        width={size}
+        height={size}
+        viewBox={`0 0 ${size} ${size}`}
+        role="img"
+        aria-label={`Attendance ${percent} percent, minimum required ${minPercent} percent`}
+      >
+        <circle
+          cx={center}
+          cy={center}
+          r={radius}
+          fill="none"
+          stroke="#EDF1F6"
+          strokeWidth={stroke}
+        />
+        <motion.circle
+          cx={center}
+          cy={center}
+          r={radius}
+          fill="none"
+          stroke={meets ? '#0E6E78' : '#B42318'}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          initial={{ strokeDashoffset: circumference }}
+          animate={{ strokeDashoffset: dashOffset }}
+          transition={{ duration: 0.72, ease: EASE_SETTLE }}
+          transform={`rotate(-90 ${center} ${center})`}
+        />
+        {/* Threshold notch marker */}
+        <line
+          x1={x1}
+          y1={y1}
+          x2={x2}
+          y2={y2}
+          stroke="#101A2E"
+          strokeWidth={2.5}
+          strokeLinecap="round"
+        />
+      </svg>
+
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-5">
+        <span
+          className={`font-heading text-[38px] font-bold leading-none tabular-nums ${
+            meets ? 'text-[#101A2E]' : 'text-[#B42318]'
+          }`}
+        >
+          <AnimatedNumber value={percent} suffix="%" />
+        </span>
+        <span className="text-[12px] font-medium text-[#101A2E]/55 mt-1.5 tabular-nums">
+          {attended} / {total} lectures
+        </span>
+        <span className="text-[11px] font-semibold text-[#101A2E]/45 mt-1 tabular-nums">
+          Min {minPercent}%
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function StudentDashboardPage() {
   const navigate = useNavigate();
@@ -14,11 +116,7 @@ export function StudentDashboardPage() {
 
   const loadDashboard = useCallback(async () => {
     const session = getStudentSession();
-    if (!session) {
-      navigate('/login', { replace: true });
-      return;
-    }
-    if (session.mustChangePassword) {
+    if (!session || session.mustChangePassword) {
       navigate('/login', { replace: true });
       return;
     }
@@ -48,18 +146,40 @@ export function StudentDashboardPage() {
   const minAttendance = data?.form?.minAttendance ?? 75;
   const studentAttendance = data?.student.attendancePercent ?? 0;
   const meetsAttendance = studentAttendance >= minAttendance;
+  const shortfall = Math.max(0, minAttendance - studentAttendance);
 
   const existingDraft =
     data?.form && data?.student
       ? getFeedbackDraft(data.student.rollNumber, data.form.id)
       : null;
 
+  const draftAnsweredCount = (() => {
+    if (!existingDraft || !data?.form) return 0;
+    let count = 0;
+    for (const sub of data.subjects) {
+      const subAns = existingDraft.answers?.[sub.assignmentId] ?? {};
+      for (const q of data.form.questions) {
+        if (subAns[q.id]) count++;
+      }
+    }
+    return count;
+  })();
+
+  const totalFormQuestions = (data?.subjects.length ?? 0) * (data?.form?.questions.length ?? 0);
+  const draftProgressPct =
+    totalFormQuestions > 0 ? Math.round((draftAnsweredCount / totalFormQuestions) * 100) : 0;
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#EDF1F5]">
+    <div className="min-h-screen flex flex-col bg-[#EDF1F6]">
       <StudentHeader student={data?.student ?? session} onLogout={handleLogout} />
 
-      <main id="main-content" className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-10">
-        {loading && <LoadingState label="Loading your academic profile and evaluation status..." rows={3} />}
+      <main
+        id="main-content"
+        className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-12 sm:pt-8"
+      >
+        {loading && (
+          <LoadingState label="Loading your academic profile and evaluation status…" rows={3} />
+        )}
 
         {!loading && error && (
           <ErrorState
@@ -71,158 +191,103 @@ export function StudentDashboardPage() {
 
         {!loading && !error && data && (
           <div className="space-y-6">
-            {/* Student Class & Semester Summary */}
-            <section
-              aria-labelledby="student-overview-heading"
-              className="bg-white border border-slate-300 p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4"
-            >
-              <div>
-                <p className="text-xs font-medium text-[#0B6E79] uppercase tracking-wider">
-                  Academic Enrollment
-                </p>
-                <h1
-                  id="student-overview-heading"
-                  className="font-heading text-2xl sm:text-3xl font-bold text-[#0F1B2D] mt-1"
-                >
-                  {data.student.className}
-                </h1>
-                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-slate-700">
-                  <span>{data.student.semester}</span>
-                  {data.student.batch && (
-                    <span className="border border-violet-600 bg-violet-50 px-2 py-0.5 text-xs font-bold text-violet-800">
-                      Batch {data.student.batch}
-                    </span>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <span>Course: {data.student.course}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    Roll No: <span className="font-mono font-semibold text-[#0F1B2D]">{data.student.rollNumber}</span>
+            <LargePageHeader
+              title={data.student.className}
+              subtitle={`${data.student.semester} · ${data.student.course} · Roll ${data.student.rollNumber}`}
+              leading={
+                data.student.batch ? (
+                  <StatusPill tone="purple">Batch {data.student.batch}</StatusPill>
+                ) : undefined
+              }
+              actions={
+                <div className="rounded-[16px] bg-white shadow-panel px-4 py-2.5 flex items-center gap-3">
+                  <span className="text-[13px] text-[#101A2E]/60">Assigned subjects</span>
+                  <span className="font-heading text-[20px] font-bold text-[#101A2E] tabular-nums">
+                    {data.subjects.length}
                   </span>
                 </div>
-              </div>
-
-              <div className="border border-slate-200 bg-[#EDF1F5] px-4 py-3 shrink-0">
-                <p className="text-xs text-slate-600">Assigned Class Subjects</p>
-                <p className="font-heading text-xl font-bold text-[#0F1B2D] tabular-nums mt-0.5">
-                  {data.subjects.length} Subjects
-                </p>
-              </div>
-            </section>
+              }
+            />
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              {/* Attendance Card */}
-              <section
+              {/* Focal Attendance Ring Card */}
+              <motion.section
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.36, ease: EASE_SETTLE }}
                 aria-labelledby="attendance-card-heading"
-                className="lg:col-span-5 bg-white border border-slate-300 p-6 flex flex-col justify-between"
+                className="lg:col-span-5"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-3">
+                <Panel className="h-full p-6 sm:p-8 flex flex-col items-center justify-between text-center gap-6">
+                  <div className="w-full flex items-center justify-between gap-2 text-left">
                     <div>
                       <h2
                         id="attendance-card-heading"
-                        className="font-heading text-lg font-semibold text-[#0F1B2D]"
+                        className="font-heading text-[18px] font-bold text-[#101A2E]"
                       >
-                        Semester Attendance
+                        Attendance
                       </h2>
-                      <p className="text-sm text-slate-600 mt-1">
-                        {data.student.attendedClasses} of {data.student.totalClasses} lectures attended
+                      <p className="text-[13px] text-[#101A2E]/55 mt-0.5">
+                        Required minimum is <span className="tabular-nums">{minAttendance}%</span>
                       </p>
                     </div>
-                    <span
-                      className={`font-heading text-2xl font-bold tabular-nums ${
-                        meetsAttendance ? 'text-[#0B6E79]' : 'text-red-700'
-                      }`}
-                    >
-                      {studentAttendance}%
+                    <StatusPill tone={meetsAttendance ? 'green' : 'red'}>
+                      {meetsAttendance ? 'Eligible' : 'Below min'}
+                    </StatusPill>
+                  </div>
+
+                  <AttendanceRing
+                    percent={studentAttendance}
+                    minPercent={minAttendance}
+                    attended={data.student.attendedClasses}
+                    total={data.student.totalClasses}
+                  />
+
+                  <div
+                    className={`w-full rounded-[16px] px-4 py-3.5 text-[14px] text-left flex items-start gap-2.5 ${
+                      meetsAttendance
+                        ? 'bg-[#E8F5ED] text-[#17643A]'
+                        : 'bg-[#FEF3F2] text-[#B42318]'
+                    }`}
+                  >
+                    {meetsAttendance ? (
+                      <UserCheck className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    ) : (
+                      <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    )}
+                    <span className="leading-snug">
+                      {meetsAttendance
+                        ? `You meet the ${minAttendance}% attendance threshold and can submit feedback.`
+                        : `You are ${shortfall.toFixed(0)}% below the ${minAttendance}% minimum needed to submit feedback.`}
                     </span>
                   </div>
+                </Panel>
+              </motion.section>
 
-                  {/* Attendance bar with required minimum marker */}
-                  <div className="mt-7 mb-2">
-                    <div className="relative pt-6 pb-6">
-                      {/* Minimum label above marker */}
-                      <div
-                        className="absolute top-0 -translate-x-1/2 text-xs font-semibold text-[#0F1B2D] whitespace-nowrap tabular-nums"
-                        style={{ left: `${minAttendance}%` }}
-                      >
-                        Min {minAttendance}%
-                      </div>
-
-                      {/* Track */}
-                      <div
-                        role="progressbar"
-                        aria-valuenow={studentAttendance}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-label={`Attendance ${studentAttendance} percent, minimum required ${minAttendance} percent`}
-                        className="h-5 w-full bg-[#EDF1F5] border border-slate-300 relative overflow-visible"
-                      >
-                        <div
-                          className={`h-full transition-all duration-300 ${
-                            meetsAttendance ? 'bg-[#0B6E79]' : 'bg-red-700'
-                          }`}
-                          style={{ width: `${Math.min(100, Math.max(0, studentAttendance))}%` }}
-                        />
-                        {/* Vertical minimum marker line */}
-                        <div
-                          aria-hidden="true"
-                          className="absolute -top-1.5 -bottom-1.5 w-0.5 bg-[#0F1B2D]"
-                          style={{ left: `${minAttendance}%` }}
-                        />
-                      </div>
-
-                      {/* Scale ticks */}
-                      <div className="flex justify-between text-xs text-slate-500 tabular-nums mt-1.5">
-                        <span>0%</span>
-                        <span>50%</span>
-                        <span>100%</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  className={`mt-2 p-3.5 border text-sm flex items-start gap-2.5 ${
-                    meetsAttendance
-                      ? 'border-emerald-700 bg-emerald-50 text-emerald-950'
-                      : 'border-red-700 bg-red-50 text-red-950'
-                  }`}
-                >
-                  {meetsAttendance ? (
-                    <UserCheck className="w-4 h-4 shrink-0 mt-0.5 text-emerald-800" aria-hidden="true" />
-                  ) : (
-                    <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-red-800" aria-hidden="true" />
-                  )}
-                  <span>
-                    {meetsAttendance
-                      ? `Eligible: Your attendance (${studentAttendance}%) meets the ${minAttendance}% minimum requirement.`
-                      : `Shortfall: Your attendance is ${studentAttendance}%, which is ${(minAttendance - studentAttendance).toFixed(0)}% below the ${minAttendance}% minimum required.`}
-                  </span>
-                </div>
-              </section>
-
-              {/* Feedback Card (One Card) */}
-              <section
+              {/* Active Evaluation Card */}
+              <motion.section
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.36, delay: 0.06, ease: EASE_SETTLE }}
                 aria-labelledby="feedback-card-heading"
-                className="lg:col-span-7 bg-white border border-slate-300 p-6 flex flex-col justify-between"
+                className="lg:col-span-7"
               >
                 {!data.form ? (
                   <EmptyState
-                    title="No Evaluation Form Active"
+                    title="No evaluation form active"
                     description={`No teacher evaluation form has been published yet for ${data.student.className} (${data.student.semester}).`}
                   />
                 ) : (
-                  <>
-                    <div>
+                  <Panel className="h-full p-6 sm:p-8 flex flex-col justify-between gap-6">
+                    <div className="space-y-5">
                       <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                          <p className="text-xs font-medium text-slate-600 uppercase tracking-wider">
-                            Teacher Evaluation Form
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-medium text-[#0E6E78]">
+                            Teacher evaluation
                           </p>
                           <h2
                             id="feedback-card-heading"
-                            className="font-heading text-xl font-bold text-[#0F1B2D] mt-1"
+                            className="font-heading text-[24px] font-bold text-[#101A2E] mt-1 leading-tight"
                           >
                             {data.form.title}
                           </h2>
@@ -230,49 +295,86 @@ export function StudentDashboardPage() {
                         <FeedbackStateBadge state={data.feedbackState} />
                       </div>
 
-                      <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-3 border-y border-slate-200 py-4 text-sm">
-                        <div>
-                          <span className="text-xs text-slate-500 block">Evaluation Window</span>
-                          <span className="font-medium text-[#0F1B2D] inline-flex items-center gap-1.5 mt-0.5 tabular-nums">
-                            <Calendar className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
-                            {data.form.openDate} to {data.form.closeDate}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="rounded-[14px] bg-[#F4F7FA] px-4 py-3">
+                          <span className="text-[12px] text-[#101A2E]/55 block">Window closes</span>
+                          <span className="text-[14px] font-semibold text-[#101A2E] inline-flex items-center gap-1.5 mt-0.5 tabular-nums">
+                            <Calendar className="w-3.5 h-3.5 text-[#0E6E78]" aria-hidden="true" />
+                            {data.form.closeDate}
                           </span>
                         </div>
-                        <div>
-                          <span className="text-xs text-slate-500 block">Minimum Attendance</span>
-                          <span className="font-medium text-[#0F1B2D] tabular-nums mt-0.5 block">
-                            {data.form.minAttendance}% required
+                        <div className="rounded-[14px] bg-[#F4F7FA] px-4 py-3">
+                          <span className="text-[12px] text-[#101A2E]/55 block">Minimum required</span>
+                          <span className="text-[14px] font-semibold text-[#101A2E] tabular-nums mt-0.5 block">
+                            {data.form.minAttendance}% attendance
                           </span>
                         </div>
-                        <div>
-                          <span className="text-xs text-slate-500 block">Form Scope</span>
-                          <span className="font-medium text-[#0F1B2D] tabular-nums mt-0.5 block">
-                            {data.subjects.length} teachers · {data.form.questions.length} criteria each
+                        <div className="rounded-[14px] bg-[#F4F7FA] px-4 py-3">
+                          <span className="text-[12px] text-[#101A2E]/55 block">Scope</span>
+                          <span className="text-[14px] font-semibold text-[#101A2E] tabular-nums mt-0.5 block">
+                            {data.subjects.length} teachers · {data.form.questions.length} criteria
                           </span>
                         </div>
                       </div>
 
-                      {/* State-specific messaging */}
-                      {data.feedbackState === 'open' && (
-                        <p className="mt-4 text-sm text-slate-700">
-                          Complete ratings for all {data.subjects.length} subjects in one unified form. Progress is
-                          automatically saved to your browser until you submit.
-                        </p>
+                      {/* Subject preview list */}
+                      {data.subjects.length > 0 && data.feedbackState !== 'submitted' && (
+                        <div className="rounded-[16px] bg-[#F4F7FA] divide-y divide-[#101A2E]/[0.06] overflow-hidden">
+                          {data.subjects.slice(0, 5).map((sub) => (
+                            <div
+                              key={sub.assignmentId}
+                              className="px-4 py-2.5 flex items-center justify-between gap-3 text-[13px]"
+                            >
+                              <div className="min-w-0 truncate">
+                                <span className="font-semibold text-[#101A2E]">{sub.subjectName}</span>
+                                <span className="text-[#101A2E]/55"> · {sub.teacherName}</span>
+                              </div>
+                              <StatusPill tone="teal">{sub.teachingMode}</StatusPill>
+                            </div>
+                          ))}
+                          {data.subjects.length > 5 && (
+                            <div className="px-4 py-2 text-[12px] text-[#101A2E]/55 tabular-nums">
+                              +{data.subjects.length - 5} more subjects in this evaluation
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* State-specific messages */}
+                      {data.feedbackState === 'open' && existingDraft && totalFormQuestions > 0 && (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-[13px]">
+                            <span className="font-medium text-[#101A2E]/75 inline-flex items-center gap-1.5">
+                              <ClipboardList className="w-4 h-4 text-[#0E6E78]" aria-hidden="true" />
+                              Draft saved
+                            </span>
+                            <span className="font-semibold text-[#0E6E78] tabular-nums">
+                              {draftAnsweredCount} / {totalFormQuestions} ({draftProgressPct}%)
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-[#EDF1F6] overflow-hidden">
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{ width: `${draftProgressPct}%` }}
+                              transition={{ duration: 0.45, ease: EASE_SETTLE }}
+                              className="h-full rounded-full bg-[#0E6E78]"
+                            />
+                          </div>
+                        </div>
                       )}
 
                       {data.feedbackState === 'not_eligible' && (
                         <div
                           role="status"
-                          className="mt-4 p-4 border border-red-300 bg-red-50 text-red-950 text-sm space-y-1"
+                          className="rounded-[16px] bg-[#FEF3F2] p-4 text-[#B42318] text-[14px] space-y-1"
                         >
-                          <p className="font-semibold">
-                            Not eligible to submit teacher evaluation
-                          </p>
-                          <p>
-                            Your recorded attendance is <strong className="tabular-nums">{data.student.attendancePercent}%</strong>,
-                            while the required minimum for this evaluation form is{' '}
-                            <strong className="tabular-nums">{data.form.minAttendance}%</strong>. Please contact your
-                            class coordinator if your attendance record needs correction.
+                          <p className="font-semibold">Not eligible to submit evaluation</p>
+                          <p className="leading-relaxed text-[#B42318]/90">
+                            Your recorded attendance is{' '}
+                            <strong className="tabular-nums">{data.student.attendancePercent}%</strong>,
+                            while this form requires at least{' '}
+                            <strong className="tabular-nums">{data.form.minAttendance}%</strong>. Contact
+                            your class coordinator if your attendance needs correction.
                           </p>
                         </div>
                       )}
@@ -280,56 +382,57 @@ export function StudentDashboardPage() {
                       {data.feedbackState === 'submitted' && (
                         <div
                           role="status"
-                          className="mt-4 p-4 border border-[#0B6E79] bg-[#E6F2F3] text-[#0F1B2D] text-sm space-y-1"
+                          className="rounded-[20px] bg-[#E4F1F2] p-5 flex flex-col sm:flex-row sm:items-center gap-4"
                         >
-                          <p className="font-semibold flex items-center gap-2">
-                            <CheckCircle2 className="w-4 h-4 text-[#0B6E79]" aria-hidden="true" />
-                            Evaluation Submitted
-                          </p>
-                          <p>
-                            Your feedback has been recorded anonymously. For integrity reasons, the form cannot be
-                            reopened or modified.
-                          </p>
-                          {data.submissionRecord && (
-                            <p className="text-xs text-slate-700 font-mono pt-1">
-                              Reference: {data.submissionRecord.referenceId} ·{' '}
-                              {new Date(data.submissionRecord.submittedAt).toLocaleString()}
+                          <DrawnCheckmark size={56} />
+                          <div className="min-w-0 space-y-1">
+                            <p className="font-heading text-[18px] font-bold text-[#101A2E]">
+                              Evaluation submitted
                             </p>
-                          )}
+                            <p className="text-[14px] text-[#0A565E] leading-relaxed">
+                              Your feedback has been recorded anonymously and permanently locked.
+                            </p>
+                            {data.submissionRecord && (
+                              <p className="text-[12px] text-[#0A565E]/80 tabular-nums pt-0.5">
+                                Reference {data.submissionRecord.referenceId} ·{' '}
+                                {new Date(data.submissionRecord.submittedAt).toLocaleString()}
+                              </p>
+                            )}
+                          </div>
                         </div>
                       )}
 
                       {data.feedbackState === 'closed' && (
                         <div
                           role="status"
-                          className="mt-4 p-4 border border-slate-300 bg-slate-100 text-slate-800 text-sm flex items-start gap-2.5"
+                          className="rounded-[16px] bg-[#F4F7FA] p-4 text-[#101A2E]/75 text-[14px] flex items-start gap-2.5"
                         >
                           <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                           <span>
-                            The evaluation window closed on <strong className="tabular-nums">{data.form.closeDate}</strong>.
+                            This evaluation window closed on{' '}
+                            <strong className="text-[#101A2E] tabular-nums">{data.form.closeDate}</strong>.
                             Submissions are no longer accepted.
                           </span>
                         </div>
                       )}
                     </div>
 
-                    <div className="mt-6 pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                    <div className="pt-5 border-t border-[#101A2E]/[0.06] flex flex-wrap items-center justify-between gap-3">
                       {data.feedbackState === 'open' ? (
                         <>
-                          <span className="text-xs text-slate-600 inline-flex items-center gap-1.5">
-                            <ClipboardList className="w-4 h-4 text-[#0B6E79]" aria-hidden="true" />
+                          <span className="text-[13px] text-[#101A2E]/55">
                             {existingDraft
-                              ? `Draft saved (${new Date(existingDraft.updatedAt).toLocaleTimeString([], {
+                              ? `Updated ${new Date(existingDraft.updatedAt).toLocaleTimeString([], {
                                   hour: '2-digit',
                                   minute: '2-digit',
-                                })})`
-                              : 'Not started yet'}
+                                })}`
+                              : `Opens ${data.form.openDate} · anonymous`}
                           </span>
                           <Link
                             to="/feedback"
-                            className="min-h-[44px] px-5 py-2.5 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                            className="min-h-[46px] px-6 rounded-[12px] bg-[#0E6E78] hover:bg-[#0A565E] active:scale-[0.97] text-white text-[14px] font-semibold transition-all inline-flex items-center gap-2 whitespace-nowrap shadow-[0_8px_20px_-8px_rgba(14,110,120,0.65)]"
                           >
-                            <span>{existingDraft ? 'Continue Evaluation Draft' : 'Start Evaluation'}</span>
+                            <span>{existingDraft ? 'Continue draft' : 'Start evaluation'}</span>
                             <ArrowRight className="w-4 h-4" aria-hidden="true" />
                           </Link>
                         </>
@@ -337,19 +440,19 @@ export function StudentDashboardPage() {
                         <button
                           type="button"
                           disabled
-                          className="min-h-[44px] px-5 py-2.5 bg-slate-200 text-slate-500 text-sm font-medium cursor-not-allowed whitespace-nowrap"
+                          className="min-h-[44px] px-5 rounded-[12px] bg-[#EDF1F6] text-[#101A2E]/45 text-[14px] font-medium cursor-not-allowed whitespace-nowrap"
                         >
                           {data.feedbackState === 'submitted'
-                            ? 'Form Locked (Submitted)'
+                            ? 'Form locked (submitted)'
                             : data.feedbackState === 'not_eligible'
-                            ? 'Evaluation Locked (Attendance Below Minimum)'
-                            : 'Evaluation Closed'}
+                            ? 'Locked (attendance below minimum)'
+                            : 'Evaluation closed'}
                         </button>
                       )}
                     </div>
-                  </>
+                  </Panel>
                 )}
-              </section>
+              </motion.section>
             </div>
           </div>
         )}

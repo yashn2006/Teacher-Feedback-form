@@ -1,8 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { AlertCircle, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
-import { AcademicClass, CLASS_LEVELS, ClassLevel, Subject } from '../../types';
+import { CLASS_LEVELS, type AcademicClass, type ClassLevel, type Subject } from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
+import {
+  Button,
+  ConfirmSheet,
+  FloatingField,
+  LargePageHeader,
+  Panel,
+  SelectField,
+  Sheet,
+  StatusPill,
+} from '../../components/ui';
 
 const SEMESTERS = [
   'Semester I',
@@ -19,22 +29,33 @@ export function AdminClassesPage() {
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  // Add class form
+  // Add class sheet state
   const [showAddClass, setShowAddClass] = useState(false);
   const [newClassName, setNewClassName] = useState('');
   const [newClassLevel, setNewClassLevel] = useState<ClassLevel>('FY');
   const [newCourse, setNewCourse] = useState('B.Sc. Computer Science');
   const [newDivision, setNewDivision] = useState('A');
   const [savingClass, setSavingClass] = useState(false);
+  const [classModalError, setClassModalError] = useState<string | null>(null);
 
-  // Add subject form
+  // Add subject sheet state
+  const [showAddSubject, setShowAddSubject] = useState(false);
   const [subCode, setSubCode] = useState('');
   const [subName, setSubName] = useState('');
   const [subSemester, setSubSemester] = useState('Semester I');
-  const [subCredits, setSubCredits] = useState(4);
+  const [subCredits, setSubCredits] = useState('4');
   const [savingSubject, setSavingSubject] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [subjectModalError, setSubjectModalError] = useState<string | null>(null);
+
+  // Confirm delete state
+  const [confirmDelete, setConfirmDelete] = useState<
+    | { type: 'class'; item: AcademicClass }
+    | { type: 'subject'; item: Subject }
+    | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -62,9 +83,9 @@ export function AdminClassesPage() {
 
   async function handleAddClass(e: React.FormEvent) {
     e.preventDefault();
-    setFormError(null);
+    setClassModalError(null);
     if (!newClassName.trim() || !newCourse.trim()) {
-      setFormError('Class name and course are required.');
+      setClassModalError('Class name and course are required.');
       return;
     }
     setSavingClass(true);
@@ -81,26 +102,17 @@ export function AdminClassesPage() {
       await loadData();
       setSelectedClassId(created.id);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to create class.');
+      setClassModalError(err instanceof Error ? err.message : 'Unable to create class.');
     } finally {
       setSavingClass(false);
     }
   }
 
-  async function handleDeleteClass(id: string) {
-    try {
-      await api.deleteClass(id);
-      await loadData();
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to delete class.');
-    }
-  }
-
   async function handleAddSubject(e: React.FormEvent) {
     e.preventDefault();
-    setFormError(null);
+    setSubjectModalError(null);
     if (!selectedClassId || !subCode.trim() || !subName.trim()) {
-      setFormError('Enter subject code and subject name.');
+      setSubjectModalError('Enter subject code and subject name.');
       return;
     }
     setSavingSubject(true);
@@ -114,324 +126,386 @@ export function AdminClassesPage() {
       });
       setSubCode('');
       setSubName('');
+      setShowAddSubject(false);
       await loadData();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to add subject.');
+      setSubjectModalError(err instanceof Error ? err.message : 'Failed to add subject.');
     } finally {
       setSavingSubject(false);
     }
   }
 
-  async function handleDeleteSubject(id: string) {
+  async function handleConfirmDelete() {
+    if (!confirmDelete) return;
+    setDeleting(true);
+    setFormError(null);
     try {
-      await api.deleteSubject(id);
+      if (confirmDelete.type === 'class') {
+        await api.deleteClass(confirmDelete.item.id);
+      } else {
+        await api.deleteSubject(confirmDelete.item.id);
+      }
+      setConfirmDelete(null);
       await loadData();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to delete subject.');
+      setFormError(err instanceof Error ? err.message : 'Delete failed.');
+      setConfirmDelete(null);
+    } finally {
+      setDeleting(false);
     }
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="font-heading text-2xl sm:text-3xl font-bold text-[#0F1B2D]">
-            Classes and Subjects
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Configure academic divisions and semester-wise subject catalogs.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowAddClass((p) => !p)}
-          className="min-h-[44px] px-4 py-2.5 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>{showAddClass ? 'Close Form' : 'Add Class'}</span>
-        </button>
-      </div>
+      <LargePageHeader
+        title="Classes and subjects"
+        subtitle="Configure academic divisions and semester-wise subject catalogs."
+        actions={
+          <Button
+            variant="primary"
+            onClick={() => {
+              setClassModalError(null);
+              setShowAddClass(true);
+            }}
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Add class</span>
+          </Button>
+        }
+      />
 
       {formError && (
-        <div role="alert" className="p-4 border border-red-700 bg-red-50 text-red-900 text-sm">
-          {formError}
+        <div
+          role="alert"
+          className="rounded-[16px] bg-[#FEF3F2] px-4 py-3.5 text-[#B42318] text-[14px] flex items-start gap-2.5"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>{formError}</span>
         </div>
       )}
 
-      {showAddClass && (
-        <form
-          onSubmit={handleAddClass}
-          className="bg-white border border-slate-300 p-5 sm:p-6 space-y-4"
-        >
-          <h2 className="font-heading text-lg font-semibold text-[#0F1B2D]">Create Academic Class</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div>
-              <label htmlFor="cls-level" className="block text-xs font-medium text-slate-700 mb-1">
-                Level
-              </label>
-              <select
-                id="cls-level"
-                value={newClassLevel}
-                onChange={(e) => setNewClassLevel(e.target.value as ClassLevel)}
-                className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-              >
-                {CLASS_LEVELS.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {lvl}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="cls-course" className="block text-xs font-medium text-slate-700 mb-1">
-                Course / Department
-              </label>
-              <input
-                id="cls-course"
-                type="text"
-                value={newCourse}
-                onChange={(e) => setNewCourse(e.target.value)}
-                placeholder="B.Sc. Computer Science"
-                className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-              />
-            </div>
-            <div>
-              <label htmlFor="cls-name" className="block text-xs font-medium text-slate-700 mb-1">
-                Class Name
-              </label>
-              <input
-                id="cls-name"
-                type="text"
-                value={newClassName}
-                onChange={(e) => setNewClassName(e.target.value)}
-                placeholder="e.g. FY B.Sc. Biotechnology"
-                className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-              />
-            </div>
-            <div>
-              <label htmlFor="cls-div" className="block text-xs font-medium text-slate-700 mb-1">
-                Division
-              </label>
-              <input
-                id="cls-div"
-                type="text"
-                value={newDivision}
-                onChange={(e) => setNewDivision(e.target.value)}
-                className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-              />
-            </div>
-          </div>
-          <div className="flex justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => setShowAddClass(false)}
-              className="min-h-[44px] px-4 py-2 border border-slate-400 bg-white text-sm font-medium text-[#0F1B2D] cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={savingClass}
-              className="min-h-[44px] px-5 py-2 bg-[#0F1B2D] text-white text-sm font-medium hover:bg-[#1A2B45] disabled:opacity-60 cursor-pointer"
-            >
-              {savingClass ? 'Saving...' : 'Create Class'}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {loading && <LoadingState label="Loading classes and subjects..." rows={5} />}
+      {loading && <LoadingState label="Loading classes and subjects…" rows={5} />}
       {!loading && error && <ErrorState message={error} onRetry={loadData} />}
 
       {!loading && !error && classes.length === 0 && (
         <EmptyState
-          title="No Classes Configured"
+          title="No classes configured"
           description="Add your first academic class to begin attaching semester subjects."
-          actionLabel="Add Class"
+          actionLabel="Add class"
           onAction={() => setShowAddClass(true)}
         />
       )}
 
       {!loading && !error && classes.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Class Selector List */}
-          <section
-            aria-label="Academic classes"
-            className="lg:col-span-4 bg-white border border-slate-300"
-          >
-            <div className="px-4 py-3 border-b border-slate-200 bg-[#0F1B2D] text-white">
-              <h2 className="font-heading text-sm font-semibold">Classes ({classes.length})</h2>
+          {/* Master list: iOS Settings-style grouped class selector */}
+          <section aria-label="Academic classes" className="lg:col-span-4">
+            <div className="px-2 pb-2.5 flex items-center justify-between">
+              <h2 className="font-heading text-[15px] font-semibold text-[#101A2E]/70">
+                Classes <span className="tabular-nums">({classes.length})</span>
+              </h2>
             </div>
-            <ul className="divide-y divide-slate-200">
+            <Panel className="divide-y divide-[#101A2E]/[0.06] overflow-hidden">
               {classes.map((cls) => {
                 const count = subjects.filter((s) => s.classId === cls.id).length;
                 const isSelected = cls.id === selectedClassId;
                 return (
-                  <li key={cls.id} className="flex items-stretch">
+                  <div
+                    key={cls.id}
+                    className={`flex items-center transition-colors ${
+                      isSelected ? 'bg-[#E4F1F2]' : 'hover:bg-[#F7F9FC]'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => setSelectedClassId(cls.id)}
-                      className={`flex-1 min-h-[54px] px-4 py-3 text-left transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#E6F2F3] text-[#0F1B2D]'
-                          : 'bg-white hover:bg-slate-50 text-[#0F1B2D]'
-                      }`}
+                      className="flex-1 min-w-0 min-h-[60px] px-4 py-3 text-left flex items-center justify-between gap-2 cursor-pointer"
                     >
-                      <p className="text-sm font-semibold">{cls.name}</p>
-                      <p className="text-xs text-slate-600 mt-0.5">
-                        {cls.level} · {cls.course} · {count} subjects
-                      </p>
+                      <div className="min-w-0">
+                        <p
+                          className={`text-[15px] font-semibold truncate ${
+                            isSelected ? 'text-[#0A565E]' : 'text-[#101A2E]'
+                          }`}
+                        >
+                          {cls.name}
+                        </p>
+                        <p className="text-[12px] text-[#101A2E]/55 mt-0.5 truncate tabular-nums">
+                          {cls.level} · {cls.course} · {count} subject{count === 1 ? '' : 's'}
+                        </p>
+                      </div>
+                      <ChevronRight
+                        className={`w-4 h-4 shrink-0 ${
+                          isSelected ? 'text-[#0E6E78]' : 'text-[#101A2E]/25'
+                        }`}
+                        aria-hidden="true"
+                      />
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDeleteClass(cls.id)}
+                      onClick={() => setConfirmDelete({ type: 'class', item: cls })}
                       aria-label={`Delete ${cls.name}`}
-                      className="min-w-[44px] min-h-[44px] px-3 border-l border-slate-200 text-slate-500 hover:text-red-700 hover:bg-red-50 flex items-center justify-center cursor-pointer"
+                      className="min-w-[44px] min-h-[44px] mr-1 rounded-full text-[#101A2E]/40 hover:text-[#B42318] hover:bg-[#FEF3F2] flex items-center justify-center transition-colors cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
-                  </li>
+                  </div>
                 );
               })}
-            </ul>
+            </Panel>
           </section>
 
-          {/* Subjects Panel for Active Class */}
-          <section className="lg:col-span-8 bg-white border border-slate-300 p-5 sm:p-6 space-y-6">
-            {activeClass ? (
-              <>
-                <div className="pb-4 border-b border-slate-200">
-                  <p className="text-xs font-medium text-[#0B6E79] uppercase tracking-wider">
-                    {activeClass.level} · {activeClass.course}
-                  </p>
-                  <h2 className="font-heading text-xl font-bold text-[#0F1B2D] mt-1">
-                    {activeClass.name} — Subjects
-                  </h2>
+          {/* Detail panel: Subjects for selected class */}
+          <section className="lg:col-span-8">
+            {activeClass && (
+              <Panel className="overflow-hidden">
+                <div className="p-5 sm:p-6 border-b border-[#101A2E]/[0.06] flex flex-wrap items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-[12px] font-medium text-[#0E6E78]">
+                      {activeClass.level} · {activeClass.course} · Division {activeClass.division}
+                    </p>
+                    <h2 className="font-heading text-[22px] font-bold text-[#101A2E] mt-0.5 leading-tight">
+                      {activeClass.name}
+                    </h2>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setSubjectModalError(null);
+                      setShowAddSubject(true);
+                    }}
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    <span>Add subject</span>
+                  </Button>
                 </div>
 
-                {/* Add Subject Form */}
-                <form onSubmit={handleAddSubject} className="p-4 bg-[#EDF1F5] border border-slate-300 space-y-3">
-                  <h3 className="font-heading text-sm font-semibold text-[#0F1B2D]">Add Subject</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                    <div className="sm:col-span-3">
-                      <label htmlFor="sub-code" className="block text-xs text-slate-700 mb-1">
-                        Code
-                      </label>
-                      <input
-                        id="sub-code"
-                        type="text"
-                        value={subCode}
-                        onChange={(e) => setSubCode(e.target.value)}
-                        placeholder="CS306"
-                        className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm font-mono uppercase"
-                      />
-                    </div>
-                    <div className="sm:col-span-4">
-                      <label htmlFor="sub-name" className="block text-xs text-slate-700 mb-1">
-                        Subject Name
-                      </label>
-                      <input
-                        id="sub-name"
-                        type="text"
-                        value={subName}
-                        onChange={(e) => setSubName(e.target.value)}
-                        placeholder="Software Engineering"
-                        className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm"
-                      />
-                    </div>
-                    <div className="sm:col-span-3">
-                      <label htmlFor="sub-sem" className="block text-xs text-slate-700 mb-1">
-                        Semester
-                      </label>
-                      <select
-                        id="sub-sem"
-                        value={subSemester}
-                        onChange={(e) => setSubSemester(e.target.value)}
-                        className="w-full min-h-[44px] px-2.5 bg-white border border-slate-400 text-sm"
-                      >
-                        {SEMESTERS.map((sem) => (
-                          <option key={sem} value={sem}>
-                            {sem}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label htmlFor="sub-credits" className="block text-xs text-slate-700 mb-1">
-                        Credits
-                      </label>
-                      <input
-                        id="sub-credits"
-                        type="number"
-                        min={1}
-                        max={8}
-                        value={subCredits}
-                        onChange={(e) => setSubCredits(Number(e.target.value))}
-                        className="w-full min-h-[44px] px-2.5 bg-white border border-slate-400 text-sm tabular-nums"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={savingSubject}
-                      className="min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" aria-hidden="true" />
-                      <span>{savingSubject ? 'Adding...' : 'Add Subject'}</span>
-                    </button>
-                  </div>
-                </form>
-
                 {classSubjects.length === 0 ? (
-                  <EmptyState
-                    title="No Subjects in This Class"
-                    description="Use the form above to add subjects for this class and semester."
-                  />
-                ) : (
-                  <div className="overflow-x-auto border border-slate-200">
-                    <table className="w-full text-left border-collapse text-sm">
-                      <thead className="bg-[#EDF1F5] border-b border-slate-300 text-xs uppercase text-slate-700">
-                        <tr>
-                          <th className="py-3 px-4 font-semibold">Code</th>
-                          <th className="py-3 px-4 font-semibold">Subject Title</th>
-                          <th className="py-3 px-4 font-semibold">Semester</th>
-                          <th className="py-3 px-4 font-semibold text-right">Credits</th>
-                          <th className="py-3 px-4 font-semibold text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200">
-                        {classSubjects.map((sub) => (
-                          <tr key={sub.id} className="hover:bg-slate-50">
-                            <td className="py-3 px-4 font-mono font-semibold text-[#0F1B2D]">
-                              {sub.code}
-                            </td>
-                            <td className="py-3 px-4 text-[#0F1B2D] font-medium">{sub.name}</td>
-                            <td className="py-3 px-4 text-slate-700">{sub.semester}</td>
-                            <td className="py-3 px-4 text-right tabular-nums text-slate-700">
-                              {sub.credits}
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteSubject(sub.id)}
-                                aria-label={`Remove ${sub.name}`}
-                                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-slate-600 hover:text-red-700 cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  <div className="p-10 text-center">
+                    <p className="font-heading text-[18px] font-bold text-[#101A2E]">
+                      No subjects in this class
+                    </p>
+                    <p className="text-[14px] text-[#101A2E]/55 mt-1">
+                      Add subjects to map faculty and open semester evaluations.
+                    </p>
                   </div>
+                ) : (
+                  <>
+                    {/* Desktop table */}
+                    <div className="hidden sm:block overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[14px]">
+                        <thead className="bg-[#F4F7FA] text-[12px] font-semibold text-[#101A2E]/60">
+                          <tr>
+                            <th className="py-3 px-5">Code</th>
+                            <th className="py-3 px-4">Subject title</th>
+                            <th className="py-3 px-4">Semester</th>
+                            <th className="py-3 px-4 text-right">Credits</th>
+                            <th className="py-3 px-5 text-right">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#101A2E]/[0.06]">
+                          {classSubjects.map((sub) => (
+                            <tr key={sub.id} className="hover:bg-[#F7F9FC] transition-colors">
+                              <td className="py-3.5 px-5 font-semibold text-[#0E6E78] tabular-nums whitespace-nowrap">
+                                {sub.code}
+                              </td>
+                              <td className="py-3.5 px-4 text-[#101A2E] font-medium">
+                                {sub.name}
+                              </td>
+                              <td className="py-3.5 px-4">
+                                <StatusPill tone="neutral">{sub.semester}</StatusPill>
+                              </td>
+                              <td className="py-3.5 px-4 text-right tabular-nums text-[#101A2E]/75">
+                                {sub.credits}
+                              </td>
+                              <td className="py-3.5 px-5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDelete({ type: 'subject', item: sub })}
+                                  aria-label={`Remove ${sub.name}`}
+                                  className="min-h-[40px] min-w-[40px] rounded-full inline-flex items-center justify-center text-[#101A2E]/45 hover:text-[#B42318] hover:bg-[#FEF3F2] transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile stacked rows */}
+                    <div className="sm:hidden divide-y divide-[#101A2E]/[0.06]">
+                      {classSubjects.map((sub) => (
+                        <div key={sub.id} className="p-4 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-[15px] font-semibold text-[#101A2E] truncate">
+                              {sub.name}
+                            </p>
+                            <p className="text-[12px] text-[#101A2E]/60 mt-0.5 tabular-nums">
+                              {sub.code} · {sub.semester} · {sub.credits} credits
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete({ type: 'subject', item: sub })}
+                            aria-label={`Remove ${sub.name}`}
+                            className="min-h-[44px] min-w-[44px] rounded-full inline-flex items-center justify-center text-[#101A2E]/45 hover:text-[#B42318] hover:bg-[#FEF3F2] shrink-0 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
                 )}
-              </>
-            ) : null}
+              </Panel>
+            )}
           </section>
         </div>
       )}
+
+      {/* Add Class Sheet */}
+      <Sheet
+        open={showAddClass}
+        onClose={() => setShowAddClass(false)}
+        title="Add academic class"
+        description="Create a new class division to attach subjects and student rosters."
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowAddClass(false)} disabled={savingClass}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="add-class-form"
+              variant="primary"
+              loading={savingClass}
+              loadingLabel="Creating…"
+            >
+              Create class
+            </Button>
+          </>
+        }
+      >
+        <form id="add-class-form" onSubmit={handleAddClass} className="space-y-4">
+          {classModalError && (
+            <div role="alert" className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]">
+              {classModalError}
+            </div>
+          )}
+          <SelectField
+            id="cls-level"
+            label="Level"
+            value={newClassLevel}
+            onChange={(v) => setNewClassLevel(v as ClassLevel)}
+            options={CLASS_LEVELS.map((lvl) => ({ value: lvl, label: lvl }))}
+          />
+          <FloatingField
+            id="cls-course"
+            label="Course / department"
+            value={newCourse}
+            onChange={(e) => setNewCourse(e.target.value)}
+            required
+          />
+          <FloatingField
+            id="cls-name"
+            label="Class name"
+            hint="Example: FY B.Sc. Biotechnology"
+            value={newClassName}
+            onChange={(e) => setNewClassName(e.target.value)}
+            required
+          />
+          <FloatingField
+            id="cls-div"
+            label="Division"
+            value={newDivision}
+            onChange={(e) => setNewDivision(e.target.value)}
+          />
+        </form>
+      </Sheet>
+
+      {/* Add Subject Sheet */}
+      <Sheet
+        open={showAddSubject}
+        onClose={() => setShowAddSubject(false)}
+        title="Add subject"
+        description={activeClass ? `Attaching to ${activeClass.name}` : undefined}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setShowAddSubject(false)} disabled={savingSubject}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="add-subject-form"
+              variant="primary"
+              loading={savingSubject}
+              loadingLabel="Adding…"
+            >
+              Add subject
+            </Button>
+          </>
+        }
+      >
+        <form id="add-subject-form" onSubmit={handleAddSubject} className="space-y-4">
+          {subjectModalError && (
+            <div role="alert" className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]">
+              {subjectModalError}
+            </div>
+          )}
+          <FloatingField
+            id="sub-code"
+            label="Subject code"
+            hint="Example: CS306"
+            uppercaseValue
+            value={subCode}
+            onChange={(e) => setSubCode(e.target.value)}
+            required
+          />
+          <FloatingField
+            id="sub-name"
+            label="Subject name"
+            value={subName}
+            onChange={(e) => setSubName(e.target.value)}
+            required
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <SelectField
+              id="sub-sem"
+              label="Semester"
+              value={subSemester}
+              onChange={setSubSemester}
+              options={SEMESTERS.map((sem) => ({ value: sem, label: sem }))}
+            />
+            <FloatingField
+              id="sub-credits"
+              type="number"
+              label="Credits"
+              min={1}
+              max={8}
+              value={subCredits}
+              onChange={(e) => setSubCredits(e.target.value)}
+            />
+          </div>
+        </form>
+      </Sheet>
+
+      {/* Confirm Delete Sheet */}
+      <ConfirmSheet
+        open={confirmDelete !== null}
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={() => void handleConfirmDelete()}
+        loading={deleting}
+        title={confirmDelete?.type === 'class' ? 'Delete class?' : 'Remove subject?'}
+        description={
+          confirmDelete?.type === 'class'
+            ? `This will remove "${confirmDelete.item.name}" and cannot be undone.`
+            : confirmDelete?.type === 'subject'
+            ? `This will remove "${confirmDelete.item.name}" (${confirmDelete.item.code}) from ${activeClass?.name ?? 'this class'}.`
+            : ''
+        }
+        confirmLabel={confirmDelete?.type === 'class' ? 'Delete class' : 'Remove subject'}
+      />
     </div>
   );
 }

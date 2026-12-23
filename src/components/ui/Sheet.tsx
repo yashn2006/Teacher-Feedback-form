@@ -63,7 +63,7 @@ export function Sheet({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 32, scale: 0.97 }}
             transition={SPRING_SHEET}
-            className={`relative z-10 w-full ${maxWidthClass} max-h-[90vh] flex flex-col frosted-sheet rounded-t-[28px] sm:rounded-[28px] shadow-[var(--shadow-sheet)] overflow-hidden`}
+            className={`relative z-10 w-full ${maxWidthClass} max-h-[90vh] flex flex-col glass-sheet rounded-t-[28px] sm:rounded-[28px] shadow-sheet overflow-hidden`}
           >
             {/* Mobile grabber handle */}
             <div className="sm:hidden flex justify-center pt-2.5 pb-1 shrink-0" aria-hidden="true">

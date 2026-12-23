@@ -1,15 +1,24 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Link2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Check, Link2, Plus, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from '../../services/api';
 import {
-  AcademicClass,
-  Subject,
-  Teacher,
   TEACHING_MODES,
-  TeachingAssignment,
-  TeachingMode,
+  type AcademicClass,
+  type Subject,
+  type Teacher,
+  type TeachingAssignment,
+  type TeachingMode,
 } from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
+import {
+  Button,
+  LargePageHeader,
+  Panel,
+  SelectField,
+  SPRING_SNAPPY,
+  StatusPill,
+} from '../../components/ui';
 
 const ACADEMIC_YEAR = '2026-27';
 
@@ -24,13 +33,15 @@ export function AdminAssignmentsPage() {
   const [classFilter, setClassFilter] = useState<string>('ALL');
   const [savedId, setSavedId] = useState<string | null>(null);
   const [savingSubjectId, setSavingSubjectId] = useState<string | null>(null);
+  const [addingSubjectId, setAddingSubjectId] = useState<string | null>(null);
+  const [replacingSubjectId, setReplacingSubjectId] = useState<string | null>(null);
+
   const [addTeacherIds, setAddTeacherIds] = useState<Record<string, string>>({});
   const [addTeachingModes, setAddTeachingModes] = useState<Record<string, TeachingMode>>({});
   const [addBatches, setAddBatches] = useState<Record<string, string>>({});
   const [replaceTeacherIds, setReplaceTeacherIds] = useState<Record<string, string>>({});
   const [replaceTeachingModes, setReplaceTeachingModes] = useState<Record<string, TeachingMode>>({});
   const [replaceBatches, setReplaceBatches] = useState<Record<string, string>>({});
-  const [replacingSubjectId, setReplacingSubjectId] = useState<string | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
   const loadData = useCallback(async (showLoading = true) => {
@@ -55,9 +66,22 @@ export function AdminAssignmentsPage() {
     void loadData();
   }, [loadData]);
 
-  const filteredSubjects = useMemo(() => {
-    return subjects.filter((s) => (classFilter === 'ALL' ? true : s.classId === classFilter));
-  }, [subjects, classFilter]);
+  const groupedByClass = useMemo(() => {
+    const filtered = subjects.filter((s) =>
+      classFilter === 'ALL' ? true : s.classId === classFilter
+    );
+    const map = new Map<string, Subject[]>();
+    for (const sub of filtered) {
+      const list = map.get(sub.classId) ?? [];
+      list.push(sub);
+      map.set(sub.classId, list);
+    }
+    return Array.from(map.entries()).map(([classId, classSubjects]) => ({
+      cls: classes.find((c) => c.id === classId) ?? null,
+      classId,
+      subjects: classSubjects,
+    }));
+  }, [subjects, classes, classFilter]);
 
   function clearRowError(subjectId: string) {
     setRowErrors((current) => {
@@ -101,6 +125,7 @@ export function AdminAssignmentsPage() {
         setReplaceTeacherIds((current) => ({ ...current, [subject.id]: '' }));
         setReplaceTeachingModes((current) => ({ ...current, [subject.id]: 'Lecture + Practical' }));
         setReplaceBatches((current) => ({ ...current, [subject.id]: '' }));
+        setAddingSubjectId(null);
         setReplacingSubjectId(null);
         showSaved(subject.id);
       }
@@ -126,8 +151,8 @@ export function AdminAssignmentsPage() {
         err instanceof ApiError && err.status === 409 && err.code === 'IN_USE'
           ? err.message
           : err instanceof Error
-            ? err.message
-            : 'Failed to remove assignment.';
+          ? err.message
+          : 'Failed to remove assignment.';
       setRowErrors((current) => ({ ...current, [subject.id]: message }));
     } finally {
       setSavingSubjectId(null);
@@ -136,377 +161,465 @@ export function AdminAssignmentsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="font-heading text-2xl sm:text-3xl font-bold text-[#0F1B2D]">
-            Teaching Assignments
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Map each class subject to its assigned faculty members for Academic Year 2026–27.
-          </p>
-        </div>
+      <LargePageHeader
+        title="Assignments"
+        subtitle="Map class subjects to assigned faculty members for academic year 2026–27."
+        actions={
+          <div className="w-full sm:w-72">
+            <SelectField
+              id="assign-class-filter"
+              ariaLabel="Filter by class"
+              value={classFilter}
+              onChange={setClassFilter}
+              options={[
+                { value: 'ALL', label: `All classes (${subjects.length} subjects)` },
+                ...classes.map((c) => ({ value: c.id, label: c.name })),
+              ]}
+            />
+          </div>
+        }
+      />
 
-        <div className="w-full sm:w-72">
-          <label htmlFor="assign-class-filter" className="sr-only">
-            Filter by Class
-          </label>
-          <select
-            id="assign-class-filter"
-            value={classFilter}
-            onChange={(e) => setClassFilter(e.target.value)}
-            className="w-full min-h-[44px] px-3.5 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-          >
-            <option value="ALL">All Classes ({subjects.length} subjects)</option>
-            {classes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {loading && <LoadingState label="Loading subject-teacher mappings..." rows={5} />}
+      {loading && <LoadingState label="Loading subject-teacher mappings…" rows={5} />}
       {!loading && error && <ErrorState message={error} onRetry={() => void loadData()} />}
 
-      {!loading && !error && filteredSubjects.length === 0 && (
+      {!loading && !error && groupedByClass.length === 0 && (
         <EmptyState
-          title="No Subjects Found"
-          description="Add subjects under Classes and Subjects before mapping teachers."
+          title="No subjects found"
+          description="Add subjects under Classes and subjects before mapping teachers."
         />
       )}
 
-      {!loading && !error && filteredSubjects.length > 0 && (
-        <div className="bg-white border border-slate-300 overflow-x-auto">
-          <table className="w-full text-left border-collapse text-sm">
-            <thead className="bg-[#EDF1F5] border-b border-slate-300 text-xs uppercase text-slate-700">
-              <tr>
-                <th className="py-3 px-4 font-semibold">Class &amp; Semester</th>
-                <th className="py-3 px-4 font-semibold">Subject</th>
-                <th className="py-3 px-4 font-semibold">Assigned Teacher</th>
-                <th className="py-3 px-4 font-semibold text-right">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
-              {filteredSubjects.map((sub) => {
-                const cls = classes.find((c) => c.id === sub.classId);
-                const currentAssignments = assignments.filter(
-                  (a) =>
-                    a.subjectId === sub.id &&
-                    a.classId === sub.classId &&
-                    a.academicYear === ACADEMIC_YEAR
-                );
-                const isSaving = savingSubjectId === sub.id;
-                const addTeacherId = addTeacherIds[sub.id] ?? '';
-                const addTeachingMode = addTeachingModes[sub.id] ?? 'Lecture + Practical';
-                const addBatch = addBatches[sub.id] ?? '';
-                const replaceTeacherId = replaceTeacherIds[sub.id] ?? '';
-                const replaceTeachingMode = replaceTeachingModes[sub.id] ?? 'Lecture + Practical';
-                const replaceBatch = replaceBatches[sub.id] ?? '';
-                const isReplacing = replacingSubjectId === sub.id;
-                const assignmentsForBatch = (batch: string) => {
-                  const normalized = batch.trim().toUpperCase() || null;
-                  return currentAssignments.filter((assignment) => assignment.batch === normalized);
-                };
-                const addAssignedIds = new Set(assignmentsForBatch(addBatch).map((item) => item.teacherId));
-                const replaceAssignedIds = new Set(assignmentsForBatch(replaceBatch).map((item) => item.teacherId));
-                const availableAddTeachers = teachers.filter(
-                  (teacher) => teacher.active && !addAssignedIds.has(teacher.id)
-                );
-                const availableReplaceTeachers = teachers.filter(
-                  (teacher) => teacher.active && !replaceAssignedIds.has(teacher.id)
-                );
-                const groupedAssignments = [...currentAssignments.reduce((groups, assignment) => {
-                  const key = assignment.batch ?? '';
-                  const group = groups.get(key) ?? [];
-                  group.push(assignment);
-                  groups.set(key, group);
-                  return groups;
-                }, new Map<string, TeachingAssignment[]>())].sort(([a], [b]) => {
-                  if (!a) return -1;
-                  if (!b) return 1;
-                  return a.localeCompare(b);
-                });
+      {!loading && !error && groupedByClass.length > 0 && (
+        <div className="space-y-6">
+          {groupedByClass.map(({ cls, classId, subjects: classSubjects }) => (
+            <section key={classId} aria-label={cls?.name ?? 'Class subjects'}>
+              <div className="px-1.5 pb-2.5 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-heading text-[18px] font-bold text-[#101A2E]">
+                    {cls?.name ?? 'Unknown class'}
+                  </h2>
+                  {cls && (
+                    <p className="text-[12px] text-[#101A2E]/55">
+                      {cls.level} · {cls.course} · Division {cls.division}
+                    </p>
+                  )}
+                </div>
+                <span className="text-[12px] font-medium text-[#101A2E]/55 tabular-nums">
+                  {classSubjects.length} subject{classSubjects.length === 1 ? '' : 's'}
+                </span>
+              </div>
 
-                return (
-                  <tr key={sub.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-[#0F1B2D]">{cls?.name ?? 'Unknown Class'}</p>
-                      <p className="text-xs text-slate-500">{sub.semester}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-[#0F1B2D]">
-                        <span className="font-mono text-xs text-[#0B6E79] mr-2">{sub.code}</span>
-                        {sub.name}
-                      </p>
-                    </td>
-                    <td className="py-3 px-4 min-w-[240px]">
-                      <div className="space-y-2.5">
-                        {currentAssignments.length > 0 ? (
-                          <div className="space-y-2" aria-label={`Teachers assigned to ${sub.code}`}>
-                            {groupedAssignments.map(([batch, group]) => (
-                              <div key={batch || 'whole-class'}>
-                                <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                                  {batch || 'Whole class'}
-                                </p>
-                                <div className="flex flex-wrap gap-2">
-                            {group.map((assignment) => {
-                              const teacher = teachers.find((item) => item.id === assignment.teacherId);
-                              const teacherName = teacher?.name ?? 'Unknown teacher';
-                              return (
-                                <span
-                                  key={assignment.id}
-                                  className="inline-flex min-h-[44px] items-center border border-[#0B6E79] bg-[#E6F2F3] pl-3 text-sm font-medium text-[#0F1B2D]"
-                                >
-                                  <span className="flex flex-col py-1.5 leading-tight">
-                                     <span>{teacherName}</span>
-                                    {assignment.batch && (
-                                      <span className="mt-1 w-fit border border-[#0B6E79] bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#08545D]">
-                                        {assignment.batch}
-                                      </span>
-                                    )}
-                                    <span className="mt-0.5 text-xs font-normal text-[#08545D]">
-                                      {assignment.teachingMode}
-                                    </span>
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleClearAssignment(sub, assignment.id)}
-                                    disabled={isSaving}
-                                    aria-label={`Remove ${teacherName} from ${sub.code}`}
-                                    className="ml-2 min-w-[44px] min-h-[44px] text-[#08545D] hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-40 flex items-center justify-center cursor-pointer"
-                                  >
-                                    <X className="w-4 h-4" aria-hidden="true" />
-                                  </button>
-                                </span>
-                              );
-                            })}
-                                </div>
-                              </div>
-                            ))}
+              <Panel className="divide-y divide-[#101A2E]/[0.06] overflow-hidden">
+                {classSubjects.map((sub) => {
+                  const currentAssignments = assignments.filter(
+                    (a) =>
+                      a.subjectId === sub.id &&
+                      a.classId === sub.classId &&
+                      a.academicYear === ACADEMIC_YEAR
+                  );
+                  const isSaving = savingSubjectId === sub.id;
+                  const isAdding = addingSubjectId === sub.id;
+                  const isReplacing = replacingSubjectId === sub.id;
+
+                  const addTeacherId = addTeacherIds[sub.id] ?? '';
+                  const addTeachingMode = addTeachingModes[sub.id] ?? 'Lecture + Practical';
+                  const addBatch = addBatches[sub.id] ?? '';
+                  const replaceTeacherId = replaceTeacherIds[sub.id] ?? '';
+                  const replaceTeachingMode =
+                    replaceTeachingModes[sub.id] ?? 'Lecture + Practical';
+                  const replaceBatch = replaceBatches[sub.id] ?? '';
+
+                  const assignmentsForBatch = (batch: string) => {
+                    const normalized = batch.trim().toUpperCase() || null;
+                    return currentAssignments.filter(
+                      (assignment) => assignment.batch === normalized
+                    );
+                  };
+                  const addAssignedIds = new Set(
+                    assignmentsForBatch(addBatch).map((item) => item.teacherId)
+                  );
+                  const replaceAssignedIds = new Set(
+                    assignmentsForBatch(replaceBatch).map((item) => item.teacherId)
+                  );
+                  const availableAddTeachers = teachers.filter(
+                    (teacher) => teacher.active && !addAssignedIds.has(teacher.id)
+                  );
+                  const availableReplaceTeachers = teachers.filter(
+                    (teacher) => teacher.active && !replaceAssignedIds.has(teacher.id)
+                  );
+
+                  const groupedAssignments = [
+                    ...currentAssignments.reduce((groups, assignment) => {
+                      const key = assignment.batch ?? '';
+                      const group = groups.get(key) ?? [];
+                      group.push(assignment);
+                      groups.set(key, group);
+                      return groups;
+                    }, new Map<string, TeachingAssignment[]>()),
+                  ].sort(([a], [b]) => {
+                    if (!a) return -1;
+                    if (!b) return 1;
+                    return a.localeCompare(b);
+                  });
+
+                  return (
+                    <div key={sub.id} className="p-5 space-y-3.5">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[12px] font-semibold text-[#0E6E78] tabular-nums">
+                              {sub.code}
+                            </span>
+                            <h3 className="font-heading text-[16px] font-bold text-[#101A2E]">
+                              {sub.name}
+                            </h3>
+                            <StatusPill tone="neutral">{sub.semester}</StatusPill>
                           </div>
-                        ) : (
-                          <p className="text-xs font-medium text-amber-800">No teacher assigned</p>
-                        )}
+                        </div>
 
-                        {currentAssignments.length >= 2 && (
-                          <p className="text-xs text-slate-600">Students will rate each teacher separately.</p>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {savedId === sub.id ? (
+                            <StatusPill
+                              tone="green"
+                              icon={<Check className="w-3.5 h-3.5" aria-hidden="true" />}
+                            >
+                              Saved
+                            </StatusPill>
+                          ) : currentAssignments.length > 0 ? (
+                            <StatusPill
+                              tone="teal"
+                              icon={<Link2 className="w-3.5 h-3.5" aria-hidden="true" />}
+                            >
+                              <span className="tabular-nums">
+                                {currentAssignments.length} mapped
+                              </span>
+                            </StatusPill>
+                          ) : (
+                            <StatusPill tone="purple">Unassigned</StatusPill>
+                          )}
 
-                        <form
-                          className="flex flex-col sm:flex-row gap-2"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void handleAssign(sub, addTeacherId, addTeachingMode, addBatch, true);
-                          }}
-                        >
-                          <label htmlFor={`add-teacher-${sub.id}`} className="sr-only">
-                            Add teacher to {sub.code}
-                          </label>
-                          <select
-                            id={`add-teacher-${sub.id}`}
-                            aria-label={`Add teacher to ${sub.code}`}
-                            value={addTeacherId}
-                            onChange={(event) => {
-                              clearRowError(sub.id);
-                              setAddTeacherIds((current) => ({ ...current, [sub.id]: event.target.value }));
-                            }}
-                            disabled={isSaving || availableAddTeachers.length === 0}
-                            className="flex-1 min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D] disabled:bg-slate-100 disabled:text-slate-500"
-                          >
-                            <option value="">
-                              {availableAddTeachers.length > 0 ? 'Add teacher' : 'No other active teachers'}
-                            </option>
-                            {availableAddTeachers.map((teacher) => (
-                              <option key={teacher.id} value={teacher.id}>
-                                {teacher.name} ({teacher.department})
-                              </option>
-                            ))}
-                          </select>
-                          <label htmlFor={`add-batch-${sub.id}`} className="sr-only">
-                            Optional batch for {sub.code}
-                          </label>
-                          <input
-                            id={`add-batch-${sub.id}`}
-                            value={addBatch}
-                            maxLength={10}
-                            onChange={(event) =>
-                              setAddBatches((current) => ({
-                                ...current,
-                                [sub.id]: event.target.value.toUpperCase(),
-                              }))
-                            }
-                            placeholder="Batch (optional)"
-                            disabled={isSaving}
-                            className="w-full sm:w-36 min-h-[44px] px-3 bg-white border border-slate-400 text-sm uppercase text-[#0F1B2D] disabled:bg-slate-100"
-                          />
-                          <label htmlFor={`add-mode-${sub.id}`} className="sr-only">
-                            Teaching mode for {sub.code}
-                          </label>
-                          <select
-                            id={`add-mode-${sub.id}`}
-                            aria-label={`Teaching mode for new teacher on ${sub.code}`}
-                            value={addTeachingMode}
-                            onChange={(event) =>
-                              setAddTeachingModes((current) => ({
-                                ...current,
-                                [sub.id]: event.target.value as TeachingMode,
-                              }))
-                            }
-                            disabled={isSaving || availableAddTeachers.length === 0}
-                            className="min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D] disabled:bg-slate-100 disabled:text-slate-500"
-                          >
-                            {TEACHING_MODES.map((mode) => (
-                              <option key={mode} value={mode}>
-                                {mode}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="submit"
-                            disabled={isSaving || !addTeacherId}
-                            className="min-h-[44px] px-4 bg-[#0B6E79] text-white text-sm font-semibold hover:bg-[#08545D] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                          >
-                            {isSaving ? 'Saving...' : 'Add'}
-                          </button>
-                        </form>
-
-                        {currentAssignments.length > 0 && !isReplacing && (
                           <button
                             type="button"
                             onClick={() => {
                               clearRowError(sub.id);
-                              setReplacingSubjectId(sub.id);
+                              setReplacingSubjectId(null);
+                              setAddingSubjectId(isAdding ? null : sub.id);
                             }}
-                            disabled={isSaving || teachers.every((teacher) => !teacher.active)}
-                            aria-expanded="false"
-                            className="min-h-[44px] px-2 text-xs font-semibold text-[#08545D] underline underline-offset-2 hover:text-[#0F1B2D] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                            aria-expanded={isAdding}
+                            className={`min-h-[36px] px-3 rounded-full text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                              isAdding
+                                ? 'bg-[#E4F1F2] text-[#0A565E]'
+                                : 'bg-[#F4F7FA] hover:bg-[#EDF1F6] text-[#101A2E]'
+                            }`}
                           >
-                            Replace teacher
-                          </button>
-                        )}
-
-                        {currentAssignments.length > 0 && isReplacing && (
-                          <div className="border-l-2 border-slate-300 pl-3 space-y-2">
-                            <label htmlFor={`replace-teacher-${sub.id}`} className="block text-xs font-medium text-slate-700">
-                              Replace current teacher with
-                            </label>
-                            <label htmlFor={`replace-batch-${sub.id}`} className="block text-xs font-medium text-slate-700">
-                              Batch to replace (leave blank for whole class)
-                            </label>
-                            <input
-                              id={`replace-batch-${sub.id}`}
-                              value={replaceBatch}
-                              maxLength={10}
-                              onChange={(event) => {
-                                clearRowError(sub.id);
-                                setReplaceBatches((current) => ({
-                                  ...current,
-                                  [sub.id]: event.target.value.toUpperCase(),
-                                }));
-                                setReplaceTeacherIds((current) => ({ ...current, [sub.id]: '' }));
-                              }}
-                              placeholder="Batch (optional)"
-                              disabled={isSaving}
-                              className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm uppercase text-[#0F1B2D] disabled:bg-slate-100"
+                            <Plus
+                              className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                                isAdding ? 'rotate-45 text-[#0E6E78]' : ''
+                              }`}
+                              aria-hidden="true"
                             />
-                            <select
-                              id={`replace-teacher-${sub.id}`}
-                              value={replaceTeacherId}
-                              onChange={(event) => {
-                                clearRowError(sub.id);
-                                setReplaceTeacherIds((current) => ({
-                                  ...current,
-                                  [sub.id]: event.target.value,
-                                }));
-                              }}
-                              disabled={isSaving}
-                              className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D] disabled:bg-slate-100"
-                            >
-                              <option value="">Select active teacher</option>
-                              {availableReplaceTeachers.map((teacher) => (
-                                <option key={teacher.id} value={teacher.id}>
-                                  {teacher.name} ({teacher.department})
-                                </option>
-                              ))}
-                            </select>
-                            <label htmlFor={`replace-mode-${sub.id}`} className="block text-xs font-medium text-slate-700">
-                              Teaching mode
-                            </label>
-                            <select
-                              id={`replace-mode-${sub.id}`}
-                              value={replaceTeachingMode}
-                              onChange={(event) =>
-                                setReplaceTeachingModes((current) => ({
-                                  ...current,
-                                  [sub.id]: event.target.value as TeachingMode,
-                                }))
-                              }
-                              disabled={isSaving}
-                              className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D] disabled:bg-slate-100"
-                            >
-                              {TEACHING_MODES.map((mode) => (
-                                <option key={mode} value={mode}>
-                                  {mode}
-                                </option>
-                              ))}
-                            </select>
-                            <div className="flex flex-wrap gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void handleAssign(
-                                    sub,
-                                    replaceTeacherId,
-                                    replaceTeachingMode,
-                                    replaceBatch,
-                                    false
-                                  )
-                                }
-                                disabled={isSaving || !replaceTeacherId}
-                                className="min-h-[44px] px-4 bg-[#0F1B2D] text-white text-sm font-semibold hover:bg-[#182A43] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                              >
-                                {isSaving ? 'Saving...' : 'Replace'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setReplacingSubjectId(null)}
-                                disabled={isSaving}
-                                className="min-h-[44px] px-4 border border-slate-400 bg-white text-sm font-medium text-[#0F1B2D] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </div>
-                        )}
+                            <span>Add teacher</span>
+                          </button>
 
-                        {rowErrors[sub.id] && (
-                          <p role="alert" className="text-xs font-medium leading-relaxed text-red-700">
-                            {rowErrors[sub.id]}
-                          </p>
-                        )}
+                          {currentAssignments.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                clearRowError(sub.id);
+                                setAddingSubjectId(null);
+                                setReplacingSubjectId(isReplacing ? null : sub.id);
+                              }}
+                              aria-expanded={isReplacing}
+                              className={`min-h-[36px] px-3 rounded-full text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                isReplacing
+                                  ? 'bg-[#E4F1F2] text-[#0A565E]'
+                                  : 'bg-[#F4F7FA] hover:bg-[#EDF1F6] text-[#101A2E]'
+                              }`}
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                                  isReplacing ? 'rotate-180 text-[#0E6E78]' : ''
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>Replace teacher</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      {savedId === sub.id ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-800">
-                          <Check className="w-4 h-4" aria-hidden="true" />
-                          Saved
-                        </span>
-                      ) : currentAssignments.length > 0 ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-[#0B6E79]">
-                          <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          {currentAssignments.length} mapped
-                        </span>
+
+                      {/* Assigned teacher chips grouped by batch */}
+                      {currentAssignments.length > 0 ? (
+                        <div
+                          className="space-y-2.5"
+                          aria-label={`Teachers assigned to ${sub.code}`}
+                        >
+                          {groupedAssignments.map(([batch, group]) => (
+                            <div key={batch || 'whole-class'} className="space-y-1.5">
+                              <p className="text-[12px] font-medium text-[#101A2E]/50">
+                                {batch ? `Batch ${batch}` : 'Whole class'}
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                {group.map((assignment) => {
+                                  const teacher = teachers.find(
+                                    (item) => item.id === assignment.teacherId
+                                  );
+                                  const teacherName = teacher?.name ?? 'Unknown teacher';
+                                  return (
+                                    <span
+                                      key={assignment.id}
+                                      className="inline-flex items-center gap-2 rounded-full bg-[#E4F1F2] text-[#0A565E] pl-3.5 pr-1 py-1 text-[13px] font-medium"
+                                    >
+                                      <span className="truncate max-w-[200px]">
+                                        <span className="font-semibold text-[#101A2E]">
+                                          {teacherName}
+                                        </span>
+                                        <span className="text-[#0A565E]/80">
+                                          {' · '}
+                                          {assignment.teachingMode}
+                                        </span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleClearAssignment(sub, assignment.id)}
+                                        disabled={isSaving}
+                                        aria-label={`Remove ${teacherName} from ${sub.code}`}
+                                        className="w-7 h-7 rounded-full flex items-center justify-center text-[#0A565E]/70 hover:bg-[#FEF3F2] hover:text-[#B42318] disabled:opacity-40 transition-colors cursor-pointer"
+                                      >
+                                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                      </button>
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                          {currentAssignments.length >= 2 && (
+                            <p className="text-[12px] text-[#101A2E]/55">
+                              Students evaluate each assigned teacher separately.
+                            </p>
+                          )}
+                        </div>
                       ) : (
-                        <span className="text-xs text-amber-800 font-medium">Unassigned</span>
+                        <p className="text-[13px] text-[#101A2E]/50">
+                          No teacher assigned yet.
+                        </p>
                       )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+
+                      {/* Expandable Add Teacher form */}
+                      <AnimatePresence initial={false}>
+                        {isAdding && (
+                          <motion.form
+                            key="add-form"
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={SPRING_SNAPPY}
+                            className="overflow-hidden"
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void handleAssign(sub, addTeacherId, addTeachingMode, addBatch, true);
+                            }}
+                          >
+                            <div className="pt-2 rounded-[16px] bg-[#F4F7FA] p-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                              <div className="sm:col-span-5">
+                                <SelectField
+                                  id={`add-teacher-${sub.id}`}
+                                  label="Teacher"
+                                  placeholder={
+                                    availableAddTeachers.length > 0
+                                      ? 'Select teacher'
+                                      : 'No other active teachers'
+                                  }
+                                  value={addTeacherId}
+                                  onChange={(val) => {
+                                    clearRowError(sub.id);
+                                    setAddTeacherIds((current) => ({ ...current, [sub.id]: val }));
+                                  }}
+                                  disabled={isSaving || availableAddTeachers.length === 0}
+                                  options={availableAddTeachers.map((teacher) => ({
+                                    value: teacher.id,
+                                    label: teacher.name,
+                                    description: teacher.department,
+                                  }))}
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label
+                                  htmlFor={`add-batch-${sub.id}`}
+                                  className="block text-[13px] font-medium text-[#101A2E]/75 mb-1.5"
+                                >
+                                  Batch
+                                </label>
+                                <input
+                                  id={`add-batch-${sub.id}`}
+                                  value={addBatch}
+                                  maxLength={10}
+                                  onChange={(event) =>
+                                    setAddBatches((current) => ({
+                                      ...current,
+                                      [sub.id]: event.target.value.toUpperCase(),
+                                    }))
+                                  }
+                                  placeholder="Optional"
+                                  disabled={isSaving}
+                                  className="w-full min-h-[46px] px-3 rounded-[12px] bg-white border border-[#101A2E]/[0.1] text-[14px] uppercase text-[#101A2E] focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none"
+                                />
+                              </div>
+                              <div className="sm:col-span-3">
+                                <SelectField
+                                  id={`add-mode-${sub.id}`}
+                                  label="Teaching mode"
+                                  value={addTeachingMode}
+                                  onChange={(val) =>
+                                    setAddTeachingModes((current) => ({
+                                      ...current,
+                                      [sub.id]: val as TeachingMode,
+                                    }))
+                                  }
+                                  disabled={isSaving || availableAddTeachers.length === 0}
+                                  options={TEACHING_MODES.map((mode) => ({
+                                    value: mode,
+                                    label: mode,
+                                  }))}
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <Button
+                                  type="submit"
+                                  variant="primary"
+                                  fullWidth
+                                  disabled={isSaving || !addTeacherId}
+                                  loading={isSaving}
+                                  loadingLabel="Saving…"
+                                >
+                                  Add
+                                </Button>
+                              </div>
+                            </div>
+                          </motion.form>
+                        )}
+                      </AnimatePresence>
+
+                      {/* Expandable Replace Teacher form */}
+                      <AnimatePresence initial={false}>
+                        {currentAssignments.length > 0 && isReplacing && (
+                          <motion.div
+                            key="replace-form"
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            transition={SPRING_SNAPPY}
+                            className="overflow-hidden"
+                          >
+                            <div className="rounded-[16px] bg-[#F4F7FA] p-4 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                              <div className="sm:col-span-5">
+                                <SelectField
+                                  id={`replace-teacher-${sub.id}`}
+                                  label="Replace with"
+                                  placeholder="Select active teacher"
+                                  value={replaceTeacherId}
+                                  onChange={(val) => {
+                                    clearRowError(sub.id);
+                                    setReplaceTeacherIds((current) => ({
+                                      ...current,
+                                      [sub.id]: val,
+                                    }));
+                                  }}
+                                  disabled={isSaving}
+                                  options={availableReplaceTeachers.map((teacher) => ({
+                                    value: teacher.id,
+                                    label: teacher.name,
+                                    description: teacher.department,
+                                  }))}
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <label
+                                  htmlFor={`replace-batch-${sub.id}`}
+                                  className="block text-[13px] font-medium text-[#101A2E]/75 mb-1.5"
+                                >
+                                  Batch
+                                </label>
+                                <input
+                                  id={`replace-batch-${sub.id}`}
+                                  value={replaceBatch}
+                                  maxLength={10}
+                                  onChange={(event) => {
+                                    clearRowError(sub.id);
+                                    setReplaceBatches((current) => ({
+                                      ...current,
+                                      [sub.id]: event.target.value.toUpperCase(),
+                                    }));
+                                    setReplaceTeacherIds((current) => ({
+                                      ...current,
+                                      [sub.id]: '',
+                                    }));
+                                  }}
+                                  placeholder="Optional"
+                                  disabled={isSaving}
+                                  className="w-full min-h-[46px] px-3 rounded-[12px] bg-white border border-[#101A2E]/[0.1] text-[14px] uppercase text-[#101A2E] focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none"
+                                />
+                              </div>
+                              <div className="sm:col-span-3">
+                                <SelectField
+                                  id={`replace-mode-${sub.id}`}
+                                  label="Teaching mode"
+                                  value={replaceTeachingMode}
+                                  onChange={(val) =>
+                                    setReplaceTeachingModes((current) => ({
+                                      ...current,
+                                      [sub.id]: val as TeachingMode,
+                                    }))
+                                  }
+                                  disabled={isSaving}
+                                  options={TEACHING_MODES.map((mode) => ({
+                                    value: mode,
+                                    label: mode,
+                                  }))}
+                                />
+                              </div>
+                              <div className="sm:col-span-2">
+                                <Button
+                                  type="button"
+                                  variant="navy"
+                                  fullWidth
+                                  onClick={() =>
+                                    void handleAssign(
+                                      sub,
+                                      replaceTeacherId,
+                                      replaceTeachingMode,
+                                      replaceBatch,
+                                      false
+                                    )
+                                  }
+                                  disabled={isSaving || !replaceTeacherId}
+                                  loading={isSaving}
+                                  loadingLabel="Saving…"
+                                >
+                                  Replace
+                                </Button>
+                              </div>
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+
+                      {rowErrors[sub.id] && (
+                        <p
+                          role="alert"
+                          className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] font-medium text-[#B42318]"
+                        >
+                          {rowErrors[sub.id]}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </Panel>
+            </section>
+          ))}
         </div>
       )}
     </div>

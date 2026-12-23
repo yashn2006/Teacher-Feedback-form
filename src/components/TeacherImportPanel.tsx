@@ -23,34 +23,17 @@ import {
   TEACHER_IMPORT_SHEET_NAME,
   TEACHER_IMPORT_TEMPLATE_URL,
 } from '../../shared/teacherImport';
+import { Button, Panel, StatusPill, type StatusTone } from './ui';
 
 function statusBadge(status: TeacherImportEntityStatus) {
-  if (status === 'create') {
-    return (
-      <span className="inline-block border border-emerald-700 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-900">
-        New
-      </span>
-    );
-  }
-  if (status === 'existing') {
-    return (
-      <span className="inline-block border border-slate-400 bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">
-        Existing
-      </span>
-    );
-  }
-  if (status === 'duplicate_in_file') {
-    return (
-      <span className="inline-block border border-amber-700 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900">
-        Duplicate
-      </span>
-    );
-  }
-  return (
-    <span className="inline-block border border-red-700 bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold text-red-900">
-      Error
-    </span>
-  );
+  const map: Record<TeacherImportEntityStatus, { tone: StatusTone; label: string }> = {
+    create: { tone: 'green', label: 'New' },
+    existing: { tone: 'neutral', label: 'Existing' },
+    duplicate_in_file: { tone: 'purple', label: 'Duplicate' },
+    error: { tone: 'red', label: 'Error' },
+  };
+  const cfg = map[status] ?? map.error;
+  return <StatusPill tone={cfg.tone}>{cfg.label}</StatusPill>;
 }
 
 function downloadRejectedExcel(rows: TeacherImportRowResult[], filename: string) {
@@ -80,6 +63,7 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
   const [commitResult, setCommitResult] = useState<TeacherImportCommitPayload | null>(null);
   const [busy, setBusy] = useState<'preview' | 'commit' | 'template' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
 
   async function handleDownloadTemplate() {
     setError(null);
@@ -119,9 +103,7 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
     }
   }
 
-  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function processFile(file: File) {
     setError(null);
     setCommitResult(null);
     setPreview(null);
@@ -157,6 +139,19 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
     }
   }
 
+  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (file) void processFile(file);
+  }
+
+  function handleDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    if (busy !== null) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) void processFile(file);
+  }
+
   async function handleConfirmImport() {
     if (!rawRows || !preview || preview.summary.validRows === 0) return;
     setError(null);
@@ -186,155 +181,179 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
   const warningRows = preview?.rows.filter((r) => r.warnings.length > 0) ?? [];
 
   return (
-    <section
-      aria-labelledby="bulk-teacher-import-heading"
-      className="bg-white border border-slate-300 p-5 sm:p-6 space-y-4"
-    >
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
+    <Panel className="p-5 sm:p-6 space-y-5">
+      <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+        <div className="min-w-0">
           <h2
             id="bulk-teacher-import-heading"
-            className="font-heading text-lg font-semibold text-[#0F1B2D] flex items-center gap-2"
+            className="font-heading text-[18px] font-bold text-[#101A2E] flex items-center gap-2"
           >
-            <FileSpreadsheet className="w-5 h-5 text-[#0B6E79]" aria-hidden="true" />
-            <span>Bulk Teacher Import</span>
+            <FileSpreadsheet className="w-5 h-5 text-[#0E6E78] shrink-0" aria-hidden="true" />
+            <span>Bulk teacher import</span>
           </h2>
-          <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            One row per teacher, subject, and class. Required:{' '}
-            <span className="font-mono">teacherName</span>,{' '}
-            <span className="font-mono">teacherDepartment</span>,{' '}
-            <span className="font-mono">className</span>,{' '}
-            <span className="font-mono">semester</span>,{' '}
-            <span className="font-mono">subjectName</span>. Optional:{' '}
-            <span className="font-mono">teachingMode</span>,{' '}
-            <span className="font-mono">batch</span>,{' '}
-            <span className="font-mono">academicYear</span>. Emails are generated automatically for new
-            teachers. No login accounts are created.
+          <p className="text-[13px] text-[#101A2E]/65 mt-1 leading-relaxed">
+            One row per teacher, subject, and class. Required: teacherName, teacherDepartment,
+            className, semester, subjectName. Optional: teachingMode, batch, academicYear. Emails
+            are generated automatically for new teachers. No login accounts are created.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            disabled={busy !== null}
-            onClick={handleDownloadTemplate}
-            className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-sm font-medium text-[#0F1B2D] inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
-          >
-            <Download className="w-4 h-4" aria-hidden="true" />
-            <span>{busy === 'template' ? 'Downloading...' : 'Template .xlsx'}</span>
-          </button>
+        <Button
+          variant="secondary"
+          disabled={busy !== null}
+          loading={busy === 'template'}
+          loadingLabel="Downloading…"
+          onClick={handleDownloadTemplate}
+          className="shrink-0"
+        >
+          <Download className="w-4 h-4" aria-hidden="true" />
+          <span>Template .xlsx</span>
+        </Button>
+      </div>
 
-          <label
-            className={`min-h-[44px] px-4 py-2 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer ${
-              busy !== null ? 'opacity-60 pointer-events-none' : ''
-            }`}
-          >
-            <Upload className="w-4 h-4" aria-hidden="true" />
-            <span>{busy === 'preview' ? 'Checking file...' : 'Upload Excel / CSV'}</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              disabled={busy !== null}
-              onChange={handleFileChange}
-              className="sr-only"
-            />
-          </label>
+      {/* Drag-and-drop upload zone */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (busy === null) setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={handleDrop}
+        className={`rounded-[16px] border-2 border-dashed p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-4 transition-colors ${
+          dragging
+            ? 'border-[#0E6E78] bg-[#E4F1F2]'
+            : 'border-[#101A2E]/[0.14] bg-[#F4F7FA]'
+        }`}
+      >
+        <div className="flex items-center gap-3.5 text-center sm:text-left flex-col sm:flex-row">
+          <span className="w-11 h-11 rounded-[12px] bg-white text-[#0E6E78] shadow-panel flex items-center justify-center shrink-0">
+            <Upload className="w-5 h-5" aria-hidden="true" />
+          </span>
+          <div>
+            <p className="text-[14px] font-semibold text-[#101A2E]">
+              Drop your workbook here, or choose a file
+            </p>
+            <p className="text-[12px] text-[#101A2E]/55 mt-0.5">
+              Reads the &ldquo;{TEACHER_IMPORT_SHEET_NAME}&rdquo; sheet (.xlsx, .xls, or .csv)
+            </p>
+          </div>
         </div>
+
+        <label
+          className={`min-h-[44px] px-4 rounded-[12px] bg-[#0E6E78] hover:bg-[#0A565E] text-white text-[14px] font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors shrink-0 ${
+            busy !== null ? 'opacity-60 pointer-events-none' : ''
+          }`}
+        >
+          <Upload className="w-4 h-4" aria-hidden="true" />
+          <span>{busy === 'preview' ? 'Checking file…' : 'Upload Excel / CSV'}</span>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            disabled={busy !== null}
+            onChange={handleFileChange}
+            className="sr-only"
+          />
+        </label>
       </div>
 
       {error && (
-        <div role="alert" className="p-4 border border-red-700 bg-red-50 text-red-900 text-sm">
+        <div
+          role="alert"
+          className="rounded-[14px] bg-[#FEF3F2] px-4 py-3.5 text-[#B42318] text-[14px]"
+        >
           {error}
         </div>
       )}
 
       {commitResult && (
-        <div role="status" className="p-4 border border-emerald-700 bg-emerald-50 text-emerald-950 text-sm space-y-3">
+        <div
+          role="status"
+          className="rounded-[16px] bg-[#E8F5ED] p-4 text-[#17643A] text-[14px] space-y-3"
+        >
           <div className="flex items-start gap-2.5">
-            <CheckCircle2 className="w-5 h-5 text-emerald-800 shrink-0 mt-0.5" aria-hidden="true" />
+            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
             <div className="space-y-1">
-              <p className="font-semibold">
-                Import saved in a single transaction.
-              </p>
-              <p className="tabular-nums text-xs sm:text-sm">
+              <p className="font-semibold">Import saved in a single transaction.</p>
+              <p className="tabular-nums text-[13px] text-[#17643A]/90">
                 Created: <strong>{commitResult.created.teachers}</strong> teacher(s),{' '}
                 <strong>{commitResult.created.classes}</strong> class(es),{' '}
                 <strong>{commitResult.created.subjects}</strong> subject(s),{' '}
-                <strong>{commitResult.created.assignments}</strong> assignment(s). Skipped existing/duplicate
-                assignments: <strong>{commitResult.skippedAssignments}</strong>.
+                <strong>{commitResult.created.assignments}</strong> assignment(s). Skipped
+                existing/duplicate assignments: <strong>{commitResult.skippedAssignments}</strong>.
                 {commitResult.rejected.length > 0 && (
-                  <> Rejected rows: <strong className="text-red-800">{commitResult.rejected.length}</strong>.</>
+                  <>
+                    {' '}
+                    Rejected rows:{' '}
+                    <strong className="text-[#B42318]">{commitResult.rejected.length}</strong>.
+                  </>
                 )}
               </p>
             </div>
           </div>
           {commitResult.rejected.length > 0 && (
-            <div>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadRejectedExcel(commitResult.rejected, 'SIES_Teacher_Import_Rejected_Rows.xlsx')
-                }
-                className="min-h-[44px] px-3.5 py-2 border border-red-700 bg-white hover:bg-red-50 text-red-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Download Rejected Rows (.xlsx)</span>
-              </button>
-            </div>
+            <Button
+              variant="danger-subtle"
+              size="sm"
+              onClick={() =>
+                downloadRejectedExcel(commitResult.rejected, 'SIES_Teacher_Import_Rejected_Rows.xlsx')
+              }
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Download rejected rows (.xlsx)</span>
+            </Button>
           )}
         </div>
       )}
 
       {preview && (
-        <div className="border-t border-slate-200 pt-5 space-y-5">
+        <div className="border-t border-[#101A2E]/[0.07] pt-5 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="font-heading text-base font-bold text-[#0F1B2D]">
-                Import Preview (nothing saved yet):{' '}
-                <span className="font-mono text-sm">{uploadFilename}</span>
+              <h3 className="font-heading text-[17px] font-bold text-[#101A2E]">
+                Import preview (nothing saved yet)
               </h3>
-              <p className="text-xs sm:text-sm text-slate-600 mt-0.5 tabular-nums">
-                {preview.summary.totalRows} rows scanned ·{' '}
-                <strong className="text-emerald-800">{preview.summary.validRows} valid</strong> ·{' '}
-                <strong className="text-red-700">{preview.summary.errorRows} errors</strong> ·{' '}
-                <strong className="text-amber-800">{preview.summary.warningCount} warning(s)</strong>
+              <p className="text-[13px] text-[#101A2E]/60 mt-0.5 tabular-nums">
+                {uploadFilename} · {preview.summary.totalRows} rows scanned ·{' '}
+                <strong className="text-[#17643A]">{preview.summary.validRows} valid</strong> ·{' '}
+                <strong className="text-[#B42318]">{preview.summary.errorRows} errors</strong> ·{' '}
+                <strong className="text-[#5B358D]">{preview.summary.warningCount} warning(s)</strong>
               </p>
             </div>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={handleDiscard}
               disabled={busy === 'commit'}
               aria-label="Discard upload preview"
-              className="min-h-[44px] px-3 py-2 border border-slate-300 text-sm text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <X className="w-4 h-4" aria-hidden="true" />
               <span>Discard</span>
-            </button>
+            </Button>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs sm:text-sm tabular-nums">
-            <div className="border border-slate-300 bg-[#EDF1F5] p-3">
-              <p className="text-xs uppercase font-semibold text-slate-600">Teachers</p>
-              <p className="mt-1 font-semibold text-[#0F1B2D]">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-[13px] tabular-nums">
+            <div className="rounded-[14px] bg-[#F4F7FA] p-3.5">
+              <p className="text-[12px] font-medium text-[#101A2E]/55">Teachers</p>
+              <p className="mt-1 font-semibold text-[#101A2E]">
                 {preview.summary.teachers.create} new · {preview.summary.teachers.existing} existing
               </p>
             </div>
-            <div className="border border-slate-300 bg-[#EDF1F5] p-3">
-              <p className="text-xs uppercase font-semibold text-slate-600">Classes</p>
-              <p className="mt-1 font-semibold text-[#0F1B2D]">
+            <div className="rounded-[14px] bg-[#F4F7FA] p-3.5">
+              <p className="text-[12px] font-medium text-[#101A2E]/55">Classes</p>
+              <p className="mt-1 font-semibold text-[#101A2E]">
                 {preview.summary.classes.create} new · {preview.summary.classes.existing} existing
               </p>
             </div>
-            <div className="border border-slate-300 bg-[#EDF1F5] p-3">
-              <p className="text-xs uppercase font-semibold text-slate-600">Subjects</p>
-              <p className="mt-1 font-semibold text-[#0F1B2D]">
+            <div className="rounded-[14px] bg-[#F4F7FA] p-3.5">
+              <p className="text-[12px] font-medium text-[#101A2E]/55">Subjects</p>
+              <p className="mt-1 font-semibold text-[#101A2E]">
                 {preview.summary.subjects.create} new · {preview.summary.subjects.existing} existing
               </p>
             </div>
-            <div className="border border-slate-300 bg-[#EDF1F5] p-3">
-              <p className="text-xs uppercase font-semibold text-slate-600">Assignments</p>
-              <p className="mt-1 font-semibold text-[#0F1B2D]">
+            <div className="rounded-[14px] bg-[#F4F7FA] p-3.5">
+              <p className="text-[12px] font-medium text-[#101A2E]/55">Assignments</p>
+              <p className="mt-1 font-semibold text-[#101A2E]">
                 {preview.summary.assignments.create} new · {preview.summary.assignments.existing} existing
                 {preview.summary.assignments.skippedDuplicates > 0 &&
                   ` · ${preview.summary.assignments.skippedDuplicates} dup`}
@@ -346,13 +365,13 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
             <div
               role="region"
               aria-label="Spreadsheet validation warnings"
-              className="border border-amber-700 bg-amber-50 p-4 space-y-2"
+              className="rounded-[14px] bg-[#F3EEFA] p-4 space-y-2 text-[#5B358D]"
             >
-              <p className="flex items-center gap-2 text-amber-950 font-semibold text-sm">
+              <p className="flex items-center gap-2 font-semibold text-[14px]">
                 <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>Warnings ({preview.summary.warningCount})</span>
               </p>
-              <ul className="space-y-1 text-xs text-amber-950 font-mono">
+              <ul className="space-y-1 text-[12px] tabular-nums">
                 {warningRows.map((row) => (
                   <li key={`warn-${row.rowNumber}`}>
                     Row {row.rowNumber} ({row.teacherName || '—'} · {row.className || '—'}):{' '}
@@ -367,25 +386,25 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
             <div
               role="region"
               aria-label="Spreadsheet rejected rows"
-              className="border border-red-700 bg-red-50 p-4 space-y-3"
+              className="rounded-[14px] bg-[#FEF3F2] p-4 space-y-3 text-[#B42318]"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 text-red-900 font-semibold text-sm">
+                <div className="flex items-center gap-2 font-semibold text-[14px]">
                   <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Rejected Rows ({invalidRows.length} excluded from import)</span>
+                  <span>Rejected rows ({invalidRows.length} excluded from import)</span>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={() =>
                     downloadRejectedExcel(invalidRows, 'SIES_Teacher_Import_Rejected_Rows.xlsx')
                   }
-                  className="min-h-[44px] px-3 py-1.5 border border-red-700 bg-white text-red-900 text-xs font-semibold hover:bg-red-100 inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Download Rejected Rows (.xlsx)</span>
-                </button>
+                  <span>Download rejected rows (.xlsx)</span>
+                </Button>
               </div>
-              <ul className="space-y-1 text-xs text-red-950 font-mono">
+              <ul className="space-y-1 text-[12px] tabular-nums">
                 {invalidRows.map((row) => (
                   <li key={`err-${row.rowNumber}`}>
                     Row {row.rowNumber} ({row.teacherName || '—'}): {row.errors.join(' · ')}
@@ -395,84 +414,85 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
             </div>
           )}
 
-          <div className="overflow-x-auto border border-slate-300">
-            <table className="w-full text-left border-collapse text-xs sm:text-sm">
-              <thead className="bg-[#EDF1F5] border-b border-slate-300 text-xs uppercase text-slate-700">
+          <div className="rounded-[16px] border border-[#101A2E]/[0.08] overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[13px]">
+              <thead className="bg-[#F4F7FA] text-[12px] font-semibold text-[#101A2E]/60">
                 <tr>
-                  <th className="py-2.5 px-3 font-semibold">Row</th>
-                  <th className="py-2.5 px-3 font-semibold">Teacher</th>
-                  <th className="py-2.5 px-3 font-semibold">Class &amp; Semester</th>
-                  <th className="py-2.5 px-3 font-semibold">Subject</th>
-                  <th className="py-2.5 px-3 font-semibold">Mode / Batch / Year</th>
-                  <th className="py-2.5 px-3 font-semibold">Status</th>
-                  <th className="py-2.5 px-3 font-semibold">Messages</th>
+                  <th className="py-3 px-3.5">Row</th>
+                  <th className="py-3 px-3.5">Teacher</th>
+                  <th className="py-3 px-3.5">Class &amp; semester</th>
+                  <th className="py-3 px-3.5">Subject</th>
+                  <th className="py-3 px-3.5">Mode / batch / year</th>
+                  <th className="py-3 px-3.5">Status</th>
+                  <th className="py-3 px-3.5">Messages</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
+              <tbody className="divide-y divide-[#101A2E]/[0.06]">
                 {preview.rows.map((row) => (
-                  <tr key={row.rowNumber} className={row.valid ? 'bg-white' : 'bg-red-50/70'}>
-                    <td className="py-2.5 px-3 font-mono text-xs tabular-nums">{row.rowNumber}</td>
-                    <td className="py-2.5 px-3">
+                  <tr
+                    key={row.rowNumber}
+                    className={row.valid ? 'bg-white' : 'bg-[#FEF3F2]/60'}
+                  >
+                    <td className="py-3 px-3.5 tabular-nums text-[#101A2E]/60">
+                      {row.rowNumber}
+                    </td>
+                    <td className="py-3 px-3.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-medium text-[#0F1B2D]">{row.teacherName || '—'}</span>
+                        <span className="font-semibold text-[#101A2E]">
+                          {row.teacherName || '—'}
+                        </span>
                         {statusBadge(row.teacherStatus)}
                       </div>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-[12px] text-[#101A2E]/55 mt-0.5">
                         {row.teacherDepartment || '—'}
                         {row.teacherStatus === 'create' && row.email && (
                           <>
                             {' · '}
-                            <span className="font-mono text-[#0B6E79]">{row.email}</span>
-                            <span className="text-slate-500"> (generated)</span>
+                            <span className="text-[#0E6E78] font-medium">{row.email}</span>
+                            <span> (generated)</span>
                           </>
                         )}
                         {row.teacherStatus === 'existing' && (
                           <>
                             {' · '}
-                            {row.email ? (
-                              <span className="font-mono">{row.email}</span>
-                            ) : (
-                              <span>No email on file</span>
-                            )}
+                            {row.email ? <span>{row.email}</span> : <span>No email on file</span>}
                           </>
                         )}
                       </p>
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className="py-3 px-3.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span>{row.className || '—'}</span>
+                        <span className="font-medium text-[#101A2E]">{row.className || '—'}</span>
                         {statusBadge(row.classStatus)}
                       </div>
-                      <p className="text-xs text-slate-500">{row.semester || '—'}</p>
+                      <p className="text-[12px] text-[#101A2E]/55 mt-0.5">{row.semester || '—'}</p>
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className="py-3 px-3.5">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span>{row.subjectName || '—'}</span>
+                        <span className="font-medium text-[#101A2E]">{row.subjectName || '—'}</span>
                         {statusBadge(row.subjectStatus)}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-xs text-slate-700">
+                    <td className="py-3 px-3.5 text-[12px]">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span>{row.teachingMode || '—'}</span>
+                        <span className="font-medium text-[#101A2E]">{row.teachingMode || '—'}</span>
                         {statusBadge(row.assignmentStatus)}
                       </div>
-                      <p className="text-slate-500 mt-0.5">
+                      <p className="text-[#101A2E]/55 mt-0.5 tabular-nums">
                         {row.batch ? `Batch ${row.batch}` : 'Whole class'} · {row.academicYear}
                       </p>
                     </td>
-                    <td className="py-2.5 px-3 text-xs">
-                      {row.valid ? (
-                        <span className="text-emerald-800 font-semibold">Valid</span>
-                      ) : (
-                        <span className="text-red-800 font-semibold">Rejected</span>
-                      )}
+                    <td className="py-3 px-3.5">
+                      <StatusPill tone={row.valid ? 'green' : 'red'}>
+                        {row.valid ? 'Valid' : 'Rejected'}
+                      </StatusPill>
                     </td>
-                    <td className="py-2.5 px-3 text-xs max-w-[260px]">
+                    <td className="py-3 px-3.5 text-[12px] max-w-[260px]">
                       {row.errors.length > 0 && (
-                        <p className="text-red-800 font-medium">{row.errors.join('; ')}</p>
+                        <p className="text-[#B42318] font-medium">{row.errors.join('; ')}</p>
                       )}
                       {row.warnings.length > 0 && (
-                        <p className="text-amber-900 mt-0.5">{row.warnings.join('; ')}</p>
+                        <p className="text-[#5B358D] mt-0.5">{row.warnings.join('; ')}</p>
                       )}
                     </td>
                   </tr>
@@ -481,20 +501,21 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
             </table>
           </div>
 
-          <div className="flex justify-end gap-3">
-            <button
-              type="button"
+          <div className="flex justify-end">
+            <Button
+              variant="navy"
+              size="lg"
               disabled={preview.summary.validRows === 0 || busy !== null}
+              loading={busy === 'commit'}
+              loadingLabel="Saving valid rows…"
               onClick={handleConfirmImport}
-              className="min-h-[44px] px-5 py-2.5 bg-[#0F1B2D] hover:bg-[#1A2B45] disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
             >
-              {busy === 'commit'
-                ? 'Saving valid rows...'
-                : `Confirm Import (${preview.summary.validRows} valid row${preview.summary.validRows === 1 ? '' : 's'})`}
-            </button>
+              Confirm import ({preview.summary.validRows} valid row
+              {preview.summary.validRows === 1 ? '' : 's'})
+            </Button>
           </div>
         </div>
       )}
-    </section>
+    </Panel>
   );
 }

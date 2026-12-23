@@ -46,15 +46,15 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="rounded-[20px] bg-[#FCECEB] p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+      className="rounded-[20px] bg-[#FEF3F2] p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
     >
       <div className="flex items-start gap-3.5">
-        <div className="w-10 h-10 rounded-full bg-white text-[#B91C1C] flex items-center justify-center shrink-0">
+        <div className="w-10 h-10 rounded-full bg-white text-[#B42318] flex items-center justify-center shrink-0">
           <AlertCircle className="w-5 h-5" aria-hidden="true" />
         </div>
         <div>
-          <Heading className="font-heading text-[18px] font-bold text-[#7F1D1D]">{title}</Heading>
-          <p className="text-[14px] text-[#7F1D1D]/85 mt-1 leading-relaxed">{message}</p>
+          <Heading className="font-heading text-[18px] font-bold text-[#B42318]">{title}</Heading>
+          <p className="text-[14px] text-[#B42318]/85 mt-1 leading-relaxed">{message}</p>
         </div>
       </div>
       {onRetry && (

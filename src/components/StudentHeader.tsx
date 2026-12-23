@@ -36,7 +36,7 @@ export function StudentHeader({
   }, [menuOpen]);
 
   return (
-    <header className="sticky top-0 z-30 frosted-bar border-b border-[#101A2E]/[0.06]">
+    <header className="sticky top-0 z-30 glass-bar border-b border-[#101A2E]/[0.06]">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[12px] focus:bg-[#0E6E78] focus:text-white focus:px-4 focus:py-2 focus:min-h-[44px] focus:flex focus:items-center"
@@ -84,20 +84,28 @@ export function StudentHeader({
                   aria-expanded={menuOpen}
                   aria-haspopup="menu"
                   aria-label="Open student profile menu"
-                  className="min-h-[44px] pl-1.5 pr-2.5 rounded-full inline-flex items-center gap-2.5 hover:bg-[#101A2E]/[0.05] transition-colors cursor-pointer"
+                  className={`min-h-[44px] pl-1.5 pr-2.5 rounded-full inline-flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    menuOpen
+                      ? 'bg-[#E4F1F2] text-[#0A565E]'
+                      : 'hover:bg-[#101A2E]/[0.05] text-[#101A2E]'
+                  }`}
                 >
                   <InitialsAvatar name={student.name} size="sm" tone="teal" />
                   <span className="hidden sm:flex flex-col items-start text-left leading-tight">
-                    <span className="text-[13px] font-semibold text-[#101A2E] max-w-[160px] truncate">
+                    <span className="text-[13px] font-semibold max-w-[160px] truncate">
                       {student.name}
                     </span>
-                    <span className="text-[11px] font-medium text-[#101A2E]/55 tabular-nums">
+                    <span
+                      className={`text-[11px] font-medium tabular-nums ${
+                        menuOpen ? 'text-[#0A565E]/80' : 'text-[#101A2E]/55'
+                      }`}
+                    >
                       {student.rollNumber}
                     </span>
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 text-[#101A2E]/50 transition-transform duration-150 ${
-                      menuOpen ? 'rotate-180' : ''
+                    className={`w-4 h-4 transition-transform duration-200 ${
+                      menuOpen ? 'rotate-180 text-[#0E6E78]' : 'text-[#101A2E]/50'
                     }`}
                     aria-hidden="true"
                   />
@@ -113,7 +121,7 @@ export function StudentHeader({
                       exit={{ opacity: 0, y: -4, scale: 0.96 }}
                       transition={SPRING_SNAPPY}
                       style={{ transformOrigin: 'top right' }}
-                      className="absolute right-0 mt-2 w-64 rounded-[20px] frosted-sheet shadow-[var(--shadow-sheet)] border border-[#101A2E]/[0.06] overflow-hidden z-40"
+                      className="absolute right-0 mt-2 w-64 rounded-[20px] glass-sheet shadow-sheet border border-[#101A2E]/[0.06] overflow-hidden z-40"
                     >
                       <div className="px-4 py-3.5 border-b border-[#101A2E]/[0.06] flex items-center gap-3">
                         <InitialsAvatar name={student.name} size="md" tone="navy" />
@@ -135,7 +143,7 @@ export function StudentHeader({
                               setMenuOpen(false);
                               onLogout();
                             }}
-                            className="w-full min-h-[44px] px-3.5 rounded-[12px] flex items-center gap-2.5 text-[14px] font-medium text-[#7F1D1D] hover:bg-[#FCECEB] transition-colors cursor-pointer"
+                            className="w-full min-h-[44px] px-3.5 rounded-[12px] flex items-center gap-2.5 text-[14px] font-medium text-[#B42318] hover:bg-[#FEF3F2] transition-colors cursor-pointer"
                           >
                             <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
                             <span>Sign out</span>

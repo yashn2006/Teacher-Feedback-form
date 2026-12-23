@@ -2,7 +2,7 @@
 
 @theme {
   --font-sans: "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-heading: "Bricolage Grotesque", "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-heading: "Bricolage Grotesque", "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: "Figtree", ui-sans-serif, system-ui, -apple-system, sans-serif;
 
   /* Core identity palette */
@@ -13,27 +13,28 @@
 
   --color-teal: #0E6E78;
   --color-teal-dark: #0A565E;
-  --color-teal-tint: #E6F2F3;
+  --color-teal-tint: #E4F1F2;
   --color-teal-soft: #CCE4E7;
 
   --color-canvas: #EDF1F6;
   --color-surface: #FFFFFF;
-  --color-surface-muted: #F5F7FA;
+  --color-surface-subtle: #F4F7FA;
+  --color-surface-muted: #F7F9FC;
   --color-border: #D5DCE6;
   --color-border-subtle: rgba(16, 26, 46, 0.08);
 
   /* Status palette (status signaling only) */
-  --color-status-green: #15803D;
-  --color-status-green-bg: #E7F6EC;
-  --color-status-green-text: #14532D;
+  --color-status-green: #17643A;
+  --color-status-green-bg: #E8F5ED;
+  --color-status-green-text: #17643A;
 
-  --color-status-red: #B91C1C;
-  --color-status-red-bg: #FCECEB;
-  --color-status-red-text: #7F1D1D;
+  --color-status-red: #B42318;
+  --color-status-red-bg: #FEF3F2;
+  --color-status-red-text: #B42318;
 
-  --color-status-purple: #6D28D9;
-  --color-status-purple-bg: #EFEAFE;
-  --color-status-purple-text: #4C1D95;
+  --color-status-purple: #5B358D;
+  --color-status-purple-bg: #F3EEFA;
+  --color-status-purple-text: #5B358D;
 
   /* Radii by hierarchy */
   --radius-sheet: 28px;
@@ -41,9 +42,10 @@
   --radius-input: 12px;
   --radius-pill: 9999px;
 
-  /* Subtle elevation */
+  /* Elevation tokens */
   --shadow-panel: 0 1px 2px rgba(16, 26, 46, 0.04), 0 8px 24px -12px rgba(16, 26, 46, 0.08);
   --shadow-sheet: 0 24px 64px -16px rgba(16, 26, 46, 0.24), 0 4px 16px -4px rgba(16, 26, 46, 0.1);
+  --shadow-sidebar: 0 20px 50px -20px rgba(16, 26, 46, 0.35);
   --shadow-floating: 0 20px 50px -20px rgba(16, 26, 46, 0.35);
 }
 
@@ -71,35 +73,41 @@
     text-wrap: balance;
   }
 
-  /* Enforce crisp keyboard focus rings across all interactive elements */
   :focus-visible {
     outline: 2px solid var(--color-teal);
     outline-offset: 2px;
   }
 
-  /* Consistent tabular numerals for scores, roll numbers, percentages */
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
 
-  /* Ensure legacy font-mono utilities render cleanly in Figtree tabular figures */
+  /* Route legacy font-mono utilities to Figtree with tabular numerals */
   .font-mono {
     font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
   }
 }
 
-/* Frosted surfaces — reserved strictly for top bar, tab bar, and sheets */
+/* Frosted glass surfaces — reserved strictly for bars, tab bar, menus, and sheets */
+.glass-bar,
 .frosted-bar {
-  background-color: rgba(255, 255, 255, 0.78);
+  background-color: rgba(255, 255, 255, 0.8);
   backdrop-filter: saturate(180%) blur(18px);
   -webkit-backdrop-filter: saturate(180%) blur(18px);
 }
 
+.glass-tab-bar {
+  background-color: rgba(255, 255, 255, 0.84);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+}
+
+.glass-sheet,
 .frosted-sheet {
-  background-color: rgba(255, 255, 255, 0.94);
-  backdrop-filter: saturate(160%) blur(24px);
-  -webkit-backdrop-filter: saturate(160%) blur(24px);
+  background-color: rgba(255, 255, 255, 0.95);
+  backdrop-filter: saturate(170%) blur(24px);
+  -webkit-backdrop-filter: saturate(170%) blur(24px);
 }
 
 /* Smooth shimmer skeleton */
@@ -123,7 +131,11 @@
   animation: sies-shimmer 1.6s ease-in-out infinite;
 }
 
-/* Safe area padding helper for mobile bottom tab bar */
+/* Safe area padding helpers */
+.pt-safe {
+  padding-top: max(0px, env(safe-area-inset-top));
+}
+
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }

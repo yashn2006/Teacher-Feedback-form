@@ -11,12 +11,12 @@ export function Panel({
 }) {
   const toneClass =
     tone === 'navy'
-      ? 'bg-[#101A2E] text-white shadow-[var(--shadow-floating)]'
+      ? 'bg-[#101A2E] text-white shadow-sidebar'
       : tone === 'teal'
       ? 'bg-[#0E6E78] text-white shadow-[0_14px_32px_-16px_rgba(14,110,120,0.6)]'
       : tone === 'mist'
-      ? 'bg-[#F5F7FA] text-[#101A2E]'
-      : 'bg-white text-[#101A2E] shadow-[var(--shadow-panel)]';
+      ? 'bg-[#F4F7FA] text-[#101A2E]'
+      : 'bg-white text-[#101A2E] shadow-panel';
 
   return <div className={`rounded-[20px] ${toneClass} ${className}`}>{children}</div>;
 }
@@ -44,7 +44,7 @@ export function GroupedList({
           {action}
         </div>
       )}
-      <div className="rounded-[20px] bg-white shadow-[var(--shadow-panel)] divide-y divide-[#101A2E]/[0.06] overflow-hidden">
+      <div className="rounded-[20px] bg-white shadow-panel divide-y divide-[#101A2E]/[0.06] overflow-hidden">
         {children}
       </div>
     </section>
@@ -64,9 +64,9 @@ export function GroupedRow({
 const AVATAR_TONES = [
   'bg-[#101A2E] text-white',
   'bg-[#0E6E78] text-white',
-  'bg-[#1F3A5F] text-white',
-  'bg-[#2C5E66] text-white',
-  'bg-[#E6F2F3] text-[#0A565E]',
+  'bg-[#182744] text-white',
+  'bg-[#0A565E] text-white',
+  'bg-[#E4F1F2] text-[#0A565E]',
   'bg-[#E5E9F0] text-[#101A2E]',
 ];
 

@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
+  ChevronDown,
   GripVertical,
+  Lock,
   Plus,
   Sparkles,
   Trash2,
@@ -10,12 +14,12 @@ import {
 import { api } from '../../services/api';
 import { DEFAULT_QUESTIONS } from '../../data/mockDb';
 import {
-  AcademicClass,
   AI_QUESTION_LIMITS,
-  EvaluationForm,
-  EvaluationQuestion,
-  FormStatus,
   QUESTION_CATEGORIES,
+  type AcademicClass,
+  type EvaluationForm,
+  type EvaluationQuestion,
+  type FormStatus,
 } from '../../types';
 import {
   EmptyState,
@@ -23,6 +27,17 @@ import {
   FeedbackStateBadge,
   LoadingState,
 } from '../../components/StateBlocks';
+import {
+  Button,
+  ConfirmSheet,
+  EASE_SETTLE,
+  LargePageHeader,
+  Panel,
+  SegmentedControl,
+  SelectField,
+  SPRING_SNAPPY,
+  StatusPill,
+} from '../../components/ui';
 
 const SEMESTERS = [
   'Semester I',
@@ -36,7 +51,8 @@ const SEMESTERS = [
 const AI_PRESETS: Array<{ label: string; instructions: string; count?: number }> = [
   {
     label: 'Practical/lab focus',
-    instructions: 'Include two statements about practical or lab guidance, worded to apply to any teacher.',
+    instructions:
+      'Include two statements about practical or lab guidance, worded to apply to any teacher.',
   },
   { label: 'Simple language', instructions: 'Use short sentences and everyday words.' },
   {
@@ -44,9 +60,15 @@ const AI_PRESETS: Array<{ label: string; instructions: string; count?: number }>
     instructions: 'Generate six concise statements covering a range of teaching practices.',
     count: 6,
   },
-  { label: 'Include punctuality', instructions: 'Include a statement about punctuality, such as starting class on time.' },
+  {
+    label: 'Include punctuality',
+    instructions: 'Include a statement about punctuality, such as starting class on time.',
+  },
 ];
-const REGENERATION_WARNING = 'Regenerating replaces the unsaved questions below';
+
+const REGENERATION_WARNING = 'Regenerating replaces the unsaved questions below.';
+
+type BuilderStep = 'details' | 'questions' | 'review';
 
 export function AdminFormsPage() {
   const [forms, setForms] = useState<EvaluationForm[]>([]);
@@ -54,8 +76,8 @@ export function AdminFormsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Builder modal/panel state
   const [showBuilder, setShowBuilder] = useState(false);
+  const [builderStep, setBuilderStep] = useState<BuilderStep>('details');
   const [editingFormId, setEditingFormId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [classId, setClassId] = useState('');
@@ -67,13 +89,18 @@ export function AdminFormsPage() {
   const [status, setStatus] = useState<FormStatus>('draft');
   const [questions, setQuestions] = useState<EvaluationQuestion[]>(DEFAULT_QUESTIONS);
 
+  // Expanded accordion state per category
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
+
   // AI generation & drag state
   const [aiInstructions, setAiInstructions] = useState('');
   const [aiCount, setAiCount] = useState('');
   const [generatingAI, setGeneratingAI] = useState(false);
   const [aiMessage, setAiMessage] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [confirmRegenerateOpen, setConfirmRegenerateOpen] = useState(false);
   const aiRequestId = useRef(0);
+
   const [builderError, setBuilderError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [draggedId, setDraggedId] = useState<string | null>(null);
@@ -81,9 +108,9 @@ export function AdminFormsPage() {
   const [srAnnouncement, setSrAnnouncement] = useState('');
 
   const editingForm = forms.find((form) => form.id === editingFormId);
-  const questionsLocked = editingForm?.questionsLocked ?? (
-    !!editingForm && (editingForm.status !== 'draft' || editingForm.submittedCount > 0)
-  );
+  const questionsLocked =
+    editingForm?.questionsLocked ??
+    (!!editingForm && (editingForm.status !== 'draft' || editingForm.submittedCount > 0));
   const builderQuestions = questionsLocked && editingForm ? editingForm.questions : questions;
   const questionEditsDisabled = questionsLocked || generatingAI || saving;
 
@@ -107,13 +134,13 @@ export function AdminFormsPage() {
   }, [loadForms]);
 
   function resetAI() {
-    // A response from a closed builder must not replace questions in a different one.
     aiRequestId.current += 1;
     setAiInstructions('');
     setAiCount('');
     setGeneratingAI(false);
     setAiMessage(null);
     setAiError(null);
+    setConfirmRegenerateOpen(false);
   }
 
   function closeBuilder() {
@@ -121,7 +148,15 @@ export function AdminFormsPage() {
     setShowBuilder(false);
   }
 
+  function initExpandedCategories(qs: EvaluationQuestion[]) {
+    const next: Record<string, boolean> = {};
+    for (const cat of QUESTION_CATEGORIES) next[cat] = true;
+    for (const q of qs) next[q.category] = true;
+    setExpandedCategories(next);
+  }
+
   function openNewBuilder() {
+    const initialQuestions = DEFAULT_QUESTIONS.map((q) => ({ ...q }));
     setEditingFormId(null);
     setTitle('');
     setClassId(classes[0]?.id ?? '');
@@ -131,13 +166,16 @@ export function AdminFormsPage() {
     setOpenDate('');
     setCloseDate('');
     setStatus('draft');
-    setQuestions(DEFAULT_QUESTIONS.map((q) => ({ ...q })));
+    setQuestions(initialQuestions);
+    initExpandedCategories(initialQuestions);
+    setBuilderStep('details');
     resetAI();
     setBuilderError(null);
     setShowBuilder(true);
   }
 
   function openEditBuilder(form: EvaluationForm) {
+    const initialQuestions = form.questions.map((q) => ({ ...q }));
     setEditingFormId(form.id);
     setTitle(form.title);
     setClassId(form.classId);
@@ -147,24 +185,15 @@ export function AdminFormsPage() {
     setOpenDate(form.openDate);
     setCloseDate(form.closeDate);
     setStatus(form.status);
-    setQuestions(form.questions.map((q) => ({ ...q })));
+    setQuestions(initialQuestions);
+    initExpandedCategories(initialQuestions);
+    setBuilderStep('details');
     resetAI();
     setBuilderError(null);
     setShowBuilder(true);
   }
 
-  async function handleGenerateWithAI(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (questionEditsDisabled) return;
-
-    const original = editingForm?.questions ?? DEFAULT_QUESTIONS;
-    const hasUnsavedQuestions = questions.length !== original.length ||
-      questions.some((question, index) => {
-        const saved = original[index];
-        return question.id !== saved.id || question.text !== saved.text || question.category !== saved.category;
-      });
-    if (questions.length > 0 && hasUnsavedQuestions && !window.confirm(REGENERATION_WARNING)) return;
-
+  async function runAiGeneration() {
     const selectedClass = classes.find((c) => c.id === classId);
     const requestId = ++aiRequestId.current;
     setGeneratingAI(true);
@@ -180,11 +209,14 @@ export function AdminFormsPage() {
         count: aiCount === '' ? undefined : Number(aiCount),
         previousQuestions: questions
           .map(({ text }) => text.trim())
-          .filter((text) => text.length > 0 && text.length <= AI_QUESTION_LIMITS.maxPreviousQuestionLength)
+          .filter(
+            (text) => text.length > 0 && text.length <= AI_QUESTION_LIMITS.maxPreviousQuestionLength
+          )
           .slice(0, AI_QUESTION_LIMITS.maxPreviousQuestions),
       });
       if (requestId !== aiRequestId.current) return;
       setQuestions(result.questions);
+      initExpandedCategories(result.questions);
       setAiMessage(
         result.source !== 'mock'
           ? `Generated ${result.questions.length} tailored questions with AI.`
@@ -199,6 +231,28 @@ export function AdminFormsPage() {
     }
   }
 
+  function handleGenerateSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (questionEditsDisabled) return;
+
+    const original = editingForm?.questions ?? DEFAULT_QUESTIONS;
+    const hasUnsavedQuestions =
+      questions.length !== original.length ||
+      questions.some((question, index) => {
+        const saved = original[index];
+        return (
+          question.id !== saved.id ||
+          question.text !== saved.text ||
+          question.category !== saved.category
+        );
+      });
+    if (questions.length > 0 && hasUnsavedQuestions) {
+      setConfirmRegenerateOpen(true);
+      return;
+    }
+    void runAiGeneration();
+  }
+
   function updateQuestion(id: string, patch: Partial<EvaluationQuestion>) {
     setQuestions((prev) => prev.map((q) => (q.id === id ? { ...q, ...patch } : q)));
   }
@@ -207,10 +261,11 @@ export function AdminFormsPage() {
     const newQ: EvaluationQuestion = {
       id: `q-custom-${Date.now()}`,
       category,
-      text: 'New evaluation criterion...',
+      text: 'New evaluation criterion…',
       order: questions.length + 1,
     };
     setQuestions((prev) => [...prev, newQ]);
+    setExpandedCategories((prev) => ({ ...prev, [category]: true }));
   }
 
   function removeQuestion(id: string) {
@@ -225,7 +280,6 @@ export function AdminFormsPage() {
       if (srcIdx === -1 || tgtIdx === -1) return prev;
       const copy = [...prev];
       const [moved] = copy.splice(srcIdx, 1);
-      // Adopt target's category if dropped onto a question in another category
       const targetCategory = prev[tgtIdx].category;
       copy.splice(tgtIdx, 0, { ...moved, category: targetCategory });
       return copy.map((q, idx) => ({ ...q, order: idx + 1 }));
@@ -246,20 +300,27 @@ export function AdminFormsPage() {
     setSrAnnouncement(`Moved question ${direction === -1 ? 'up' : 'down'}.`);
   }
 
-  async function handleSaveForm(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleSaveForm() {
     if (generatingAI || saving) return;
     setBuilderError(null);
     if (!classId) {
       setBuilderError('Select a class.');
+      setBuilderStep('details');
+      return;
+    }
+    if (!openDate || !closeDate) {
+      setBuilderError('Open date and close date are required.');
+      setBuilderStep('details');
       return;
     }
     if (openDate > closeDate) {
       setBuilderError('Close date must be on or after the open date.');
+      setBuilderStep('details');
       return;
     }
     if (builderQuestions.length === 0) {
       setBuilderError('Add at least one evaluation question.');
+      setBuilderStep('questions');
       return;
     }
 
@@ -295,10 +356,10 @@ export function AdminFormsPage() {
     }
   }
 
-  // Group questions by category while preserving order
   const categoriesInUse = Array.from(
     new Set([...QUESTION_CATEGORIES, ...builderQuestions.map((q) => q.category)])
   );
+  const selectedClassName = classes.find((c) => c.id === classId)?.name ?? 'No class selected';
 
   return (
     <div className="space-y-6">
@@ -306,422 +367,607 @@ export function AdminFormsPage() {
         {srAnnouncement}
       </div>
 
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="font-heading text-2xl sm:text-3xl font-bold text-[#0F1B2D]">
-            Evaluation Forms
-          </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Create semester evaluation forms, configure attendance thresholds, and track live response rates.
-          </p>
-        </div>
+      <LargePageHeader
+        title="Forms"
+        subtitle="Create semester evaluation forms, configure attendance thresholds, and track live response rates."
+        actions={
+          <Button variant="primary" onClick={openNewBuilder} disabled={saving}>
+            <Plus className="w-4 h-4" aria-hidden="true" />
+            <span>Create evaluation form</span>
+          </Button>
+        }
+      />
 
-        <button
-          type="button"
-          onClick={openNewBuilder}
-          disabled={saving}
-          className="min-h-[44px] px-4 py-2.5 bg-[#0B6E79] hover:bg-[#08545D] text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Create Evaluation Form</span>
-        </button>
-      </div>
-
-      {/* Form Builder */}
-      {showBuilder && (
-        <section
-          aria-labelledby="form-builder-heading"
-          className="bg-white border border-slate-300 p-5 sm:p-7 space-y-6"
-        >
-          <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200">
-            <h2 id="form-builder-heading" className="font-heading text-xl font-bold text-[#0F1B2D]">
-              {editingFormId ? 'Edit Evaluation Form' : 'New Evaluation Form'}
-            </h2>
-            <button
-              type="button"
-              onClick={closeBuilder}
-              disabled={saving}
-              className="min-h-[44px] px-3.5 border border-slate-300 text-sm text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
-
-          {builderError && (
-            <div role="alert" className="p-4 border border-red-700 bg-red-50 text-red-900 text-sm">
-              {builderError}
-            </div>
-          )}
-
-          <div className="space-y-6">
-            <form id="evaluation-form" onSubmit={handleSaveForm} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div className="sm:col-span-2 lg:col-span-3">
-                <label htmlFor="form-title" className="block text-xs font-medium text-slate-700 mb-1">
-                  Form Title (leave blank to auto-generate)
-                </label>
-                <input
-                  id="form-title"
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="End-Semester Faculty Feedback · SY B.Sc. CS (Sem III)"
-                  className="w-full min-h-[44px] px-3.5 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="form-class" className="block text-xs font-medium text-slate-700 mb-1">
-                  Class
-                </label>
-                <select
-                  id="form-class"
-                  value={classId}
-                  onChange={(e) => setClassId(e.target.value)}
-                  className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-                >
-                  {classes.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="form-sem" className="block text-xs font-medium text-slate-700 mb-1">
-                  Semester
-                </label>
-                <select
-                  id="form-sem"
-                  value={semester}
-                  onChange={(e) => setSemester(e.target.value)}
-                  className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-                >
-                  {SEMESTERS.map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label htmlFor="form-min-att" className="block text-xs font-medium text-slate-700 mb-1">
-                  Minimum Attendance (%)
-                </label>
-                <input
-                  id="form-min-att"
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={minAttendance}
-                  onChange={(e) => setMinAttendance(Number(e.target.value))}
-                  className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm tabular-nums text-[#0F1B2D]"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="form-open-date" className="block text-xs font-medium text-slate-700 mb-1">
-                  Open Date
-                </label>
-                <input
-                  id="form-open-date"
-                  type="date"
-                  required
-                  value={openDate}
-                  onChange={(e) => setOpenDate(e.target.value)}
-                  className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm tabular-nums text-[#0F1B2D]"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="form-close-date" className="block text-xs font-medium text-slate-700 mb-1">
-                  Close Date
-                </label>
-                <input
-                  id="form-close-date"
-                  type="date"
-                  required
-                  value={closeDate}
-                  onChange={(e) => setCloseDate(e.target.value)}
-                  className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm tabular-nums text-[#0F1B2D]"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="form-status" className="block text-xs font-medium text-slate-700 mb-1">
-                  Initial Status
-                </label>
-                <select
-                  id="form-status"
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as FormStatus)}
-                  className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm text-[#0F1B2D]"
-                >
-                  <option value="draft">Draft</option>
-                  <option value="open">Open</option>
-                  <option value="closed">Closed</option>
-                </select>
-              </div>
-            </form>
-
-            {/* AI Question Generator & Drag-to-Reorder Category List */}
-            <div className="border-t border-slate-200 pt-5 space-y-4">
-              <div>
-                <h3 className="font-heading text-base font-bold text-[#0F1B2D]">
-                  Evaluation Questions ({builderQuestions.length})
-                </h3>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  {questionsLocked
-                    ? 'Questions are locked once the form has been opened or has feedback.'
-                    : 'Drag handles or use the arrow buttons to reorder questions. Questions are grouped by category.'}
-                </p>
-              </div>
-
-              {!questionsLocked && (
-                <form onSubmit={handleGenerateWithAI} className="border border-slate-300 bg-[#EDF1F5] p-4 space-y-3">
-                  <fieldset disabled={generatingAI || saving} className="min-w-0 space-y-3">
-                    <legend className="sr-only">AI question settings</legend>
-                    <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
-                      <div>
-                        <label htmlFor="ai-instructions" className="block text-xs font-medium text-slate-700 mb-1">
-                          Tell the AI what you need (optional)
-                        </label>
-                        <textarea
-                          id="ai-instructions"
-                          rows={3}
-                          maxLength={AI_QUESTION_LIMITS.maxInstructionsLength}
-                          value={aiInstructions}
-                          onChange={(e) => setAiInstructions(e.target.value)}
-                          aria-describedby="ai-instructions-counter"
-                          placeholder="e.g. 10 questions, simple language, include 2 about lab guidance, focus on punctuality"
-                          className="w-full min-h-[44px] px-3 py-2 bg-white border border-slate-400 text-sm text-[#0F1B2D] resize-y"
-                        />
-                        <p id="ai-instructions-counter" className="text-right text-xs tabular-nums text-slate-600">
-                          {aiInstructions.length} / {AI_QUESTION_LIMITS.maxInstructionsLength} characters
-                        </p>
-                      </div>
-                      <div>
-                        <label htmlFor="ai-count" className="block text-xs font-medium text-slate-700 mb-1">
-                          Number of questions
-                        </label>
-                        <input
-                          id="ai-count"
-                          type="number"
-                          min={AI_QUESTION_LIMITS.minCount}
-                          max={AI_QUESTION_LIMITS.maxCount}
-                          step={1}
-                          placeholder={String(AI_QUESTION_LIMITS.defaultCount)}
-                          value={aiCount}
-                          onChange={(e) => setAiCount(e.target.value)}
-                          aria-describedby="ai-count-hint"
-                          className="w-full min-h-[44px] px-3 bg-white border border-slate-400 text-sm tabular-nums text-[#0F1B2D]"
-                        />
-                        <p id="ai-count-hint" className="mt-1 text-xs text-slate-600">
-                          {AI_QUESTION_LIMITS.minCount}–{AI_QUESTION_LIMITS.maxCount}. Leave blank to use the prompt’s count or default to {AI_QUESTION_LIMITS.defaultCount}.
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {AI_PRESETS.map((preset) => (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          onClick={() => {
-                            setAiInstructions(preset.instructions);
-                            if (preset.count !== undefined) setAiCount(String(preset.count));
-                          }}
-                          className="min-h-[44px] px-3 border border-slate-400 bg-white hover:bg-[#E6F2F3] text-xs font-medium text-[#0F1B2D] cursor-pointer"
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {questions.length > 0 && (
-                      <p id="ai-regeneration-warning" className="text-xs font-medium text-amber-900">
-                        {REGENERATION_WARNING}
-                      </p>
-                    )}
-                    <button
-                      type="submit"
-                      aria-describedby={questions.length > 0 ? 'ai-regeneration-warning' : undefined}
-                      className="min-h-[44px] px-4 py-2 bg-[#0F1B2D] hover:bg-[#1A2B45] disabled:opacity-60 text-white text-sm font-medium inline-flex items-center gap-2 cursor-pointer"
-                    >
-                      <Sparkles className="w-4 h-4 text-[#7dd3dc]" aria-hidden="true" />
-                      <span>{generatingAI ? 'Generating questions...' : 'Generate questions with AI'}</span>
-                    </button>
-                  </fieldset>
-
-                  {aiError && (
-                    <div role="alert" className="p-3 border border-red-700 bg-red-50 text-red-900 text-sm">
-                      {aiError}
-                    </div>
-                  )}
-                  <div
-                    role="status"
-                    className={aiMessage ? 'p-3 border border-[#0B6E79] bg-[#E6F2F3] text-[#08545D] text-sm' : 'sr-only'}
+      {/* Stepped Form Builder */}
+      <AnimatePresence initial={false}>
+        {showBuilder && (
+          <motion.section
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={SPRING_SNAPPY}
+            aria-labelledby="form-builder-heading"
+          >
+            <Panel className="p-5 sm:p-7 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#101A2E]/[0.07]">
+                <div>
+                  <h2
+                    id="form-builder-heading"
+                    className="font-heading text-[22px] font-bold text-[#101A2E]"
                   >
-                    {generatingAI ? 'Generating questions...' : aiMessage}
-                  </div>
-                </form>
+                    {editingFormId ? 'Edit evaluation form' : 'New evaluation form'}
+                  </h2>
+                  <p className="text-[13px] text-[#101A2E]/55 mt-0.5">
+                    {questionsLocked
+                      ? 'Questions are locked because this form has been opened or already has feedback.'
+                      : 'Configure schedule, customize criteria, then review before saving.'}
+                  </p>
+                </div>
+                <Button variant="secondary" size="sm" onClick={closeBuilder} disabled={saving}>
+                  Close
+                </Button>
+              </div>
+
+              <div className="flex justify-start">
+                <SegmentedControl<BuilderStep>
+                  ariaLabel="Form builder steps"
+                  value={builderStep}
+                  onChange={setBuilderStep}
+                  options={[
+                    { value: 'details', label: 'Details' },
+                    { value: 'questions', label: `Questions (${builderQuestions.length})` },
+                    { value: 'review', label: 'Review' },
+                  ]}
+                />
+              </div>
+
+              {builderError && (
+                <div
+                  role="alert"
+                  className="rounded-[14px] bg-[#FEF3F2] px-4 py-3 text-[#B42318] text-[14px] flex items-start gap-2.5"
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{builderError}</span>
+                </div>
               )}
 
-              <fieldset disabled={questionEditsDisabled} className="min-w-0 space-y-5">
-                <legend className="sr-only">Evaluation question list</legend>
-                {categoriesInUse.map((cat) => {
-                  const catQuestions = builderQuestions.filter((q) => q.category === cat);
-                  return (
-                    <div key={cat} className="border border-slate-300 bg-[#EDF1F5]">
-                      <div className="px-4 py-2.5 bg-slate-200/70 border-b border-slate-300 flex items-center justify-between gap-3">
-                        <h4 className="font-heading text-sm font-semibold text-[#0F1B2D]">
-                          {cat} ({catQuestions.length})
-                        </h4>
-                        <button
-                          type="button"
-                          onClick={() => addManualQuestion(cat)}
-                          className="min-h-[44px] px-3 text-xs font-medium text-[#0B6E79] hover:text-[#08545D] inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Add Question</span>
-                        </button>
-                      </div>
-
-                      {catQuestions.length === 0 ? (
-                        <p className="p-4 text-xs text-slate-600">
-                          No questions in this category. Drag a question here or click Add Question.
-                        </p>
-                      ) : (
-                        <ul className="divide-y divide-slate-200 bg-white">
-                          {catQuestions.map((q) => {
-                            const globalIdx = builderQuestions.findIndex((item) => item.id === q.id);
-                            const isDragTarget = dragOverId === q.id && draggedId !== q.id;
-                            return (
-                              <li
-                                key={q.id}
-                                draggable={!questionEditsDisabled}
-                                onDragStart={() => setDraggedId(q.id)}
-                                onDragOver={(e) => {
-                                  if (questionEditsDisabled || !draggedId) return;
-                                  e.preventDefault();
-                                  setDragOverId(q.id);
-                                }}
-                                onDragLeave={() => setDragOverId(null)}
-                                onDrop={(e) => {
-                                  if (questionEditsDisabled) return;
-                                  e.preventDefault();
-                                  if (draggedId) reorderByIds(draggedId, q.id);
-                                  setDraggedId(null);
-                                  setDragOverId(null);
-                                }}
-                                onDragEnd={() => {
-                                  setDraggedId(null);
-                                  setDragOverId(null);
-                                }}
-                                className={`p-3 flex flex-col sm:flex-row sm:items-center gap-2.5 transition-colors ${
-                                  isDragTarget ? 'bg-[#E6F2F3] border-t-2 border-[#0B6E79]' : 'bg-white'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2 flex-1 min-w-0">
-                                  <span
-                                    aria-hidden="true"
-                                    title="Drag to reorder"
-                                    className="min-w-[32px] min-h-[44px] flex items-center justify-center text-slate-400 cursor-grab active:cursor-grabbing"
-                                  >
-                                    <GripVertical className="w-4 h-4" />
-                                  </span>
-                                  <input
-                                    form="evaluation-form"
-                                    type="text"
-                                    aria-label={`Question ${globalIdx + 1} text`}
-                                    value={q.text}
-                                    onChange={(e) => updateQuestion(q.id, { text: e.target.value })}
-                                    className="flex-1 min-h-[44px] px-3 border border-slate-300 text-sm text-[#0F1B2D] focus:border-[#0B6E79]"
-                                  />
-                                </div>
-
-                                <div className="flex items-center gap-1.5 shrink-0 justify-end">
-                                  <select
-                                    aria-label={`Category for question ${globalIdx + 1}`}
-                                    value={q.category}
-                                    onChange={(e) => updateQuestion(q.id, { category: e.target.value })}
-                                    className="min-h-[44px] px-2 border border-slate-300 text-xs bg-white text-[#0F1B2D]"
-                                  >
-                                    {QUESTION_CATEGORIES.map((cOpt) => (
-                                      <option key={cOpt} value={cOpt}>
-                                        {cOpt}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <button
-                                    type="button"
-                                    disabled={globalIdx === 0}
-                                    onClick={() => moveQuestionStep(q.id, -1)}
-                                    aria-label="Move question up"
-                                    className="min-w-[44px] min-h-[44px] border border-slate-300 hover:bg-slate-50 disabled:opacity-35 flex items-center justify-center cursor-pointer"
-                                  >
-                                    <ArrowUp className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={globalIdx === builderQuestions.length - 1}
-                                    onClick={() => moveQuestionStep(q.id, 1)}
-                                    aria-label="Move question down"
-                                    className="min-w-[44px] min-h-[44px] border border-slate-300 hover:bg-slate-50 disabled:opacity-35 flex items-center justify-center cursor-pointer"
-                                  >
-                                    <ArrowDown className="w-4 h-4" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => removeQuestion(q.id)}
-                                    aria-label="Delete question"
-                                    className="min-w-[44px] min-h-[44px] border border-slate-300 text-slate-500 hover:text-red-700 hover:bg-red-50 flex items-center justify-center cursor-pointer"
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      )}
+              <AnimatePresence mode="wait" initial={false}>
+                {builderStep === 'details' && (
+                  <motion.div
+                    key="step-details"
+                    initial={{ opacity: 0, x: -10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -10 }}
+                    transition={SPRING_SNAPPY}
+                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+                  >
+                    <div className="sm:col-span-2 lg:col-span-3">
+                      <label
+                        htmlFor="form-title"
+                        className="block text-[13px] font-medium text-[#101A2E]/75 mb-1.5"
+                      >
+                        Form title (leave blank to auto-generate)
+                      </label>
+                      <input
+                        id="form-title"
+                        type="text"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="End-semester faculty feedback · SY B.Sc. CS (Sem III)"
+                        className="w-full min-h-[46px] px-3.5 rounded-[12px] bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[14px] text-[#101A2E] focus:bg-white focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none"
+                      />
                     </div>
-                  );
-                })}
-              </fieldset>
-            </div>
 
-            <div className="pt-4 border-t border-slate-200 flex flex-wrap justify-end gap-3">
-              <button
-                type="button"
-                onClick={closeBuilder}
-                disabled={saving}
-                className="min-h-[44px] px-4 py-2 border border-slate-400 bg-white text-sm font-medium text-[#0F1B2D] cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                form="evaluation-form"
-                disabled={saving || generatingAI}
-                className="min-h-[44px] px-6 py-2.5 bg-[#0B6E79] hover:bg-[#08545D] disabled:opacity-60 text-white text-sm font-medium cursor-pointer"
-              >
-                {saving ? 'Saving form...' : editingFormId ? 'Update Form' : 'Save Evaluation Form'}
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
+                    <SelectField
+                      id="form-class"
+                      label="Class"
+                      value={classId}
+                      onChange={setClassId}
+                      options={classes.map((c) => ({ value: c.id, label: c.name }))}
+                    />
 
-      {loading && <LoadingState label="Loading evaluation forms..." rows={4} />}
+                    <SelectField
+                      id="form-sem"
+                      label="Semester"
+                      value={semester}
+                      onChange={setSemester}
+                      options={SEMESTERS.map((s) => ({ value: s, label: s }))}
+                    />
+
+                    <div>
+                      <label
+                        htmlFor="form-min-att"
+                        className="block text-[13px] font-medium text-[#101A2E]/75 mb-1.5"
+                      >
+                        Minimum attendance (%)
+                      </label>
+                      <input
+                        id="form-min-att"
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={minAttendance}
+                        onChange={(e) => setMinAttendance(Number(e.target.value))}
+                        className="w-full min-h-[46px] px-3.5 rounded-[12px] bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[14px] tabular-nums text-[#101A2E] focus:bg-white focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="form-open-date"
+                        className="block text-[13px] font-medium text-[#101A2E]/75 mb-1.5"
+                      >
+                        Open date
+                      </label>
+                      <input
+                        id="form-open-date"
+                        type="date"
+                        required
+                        value={openDate}
+                        onChange={(e) => setOpenDate(e.target.value)}
+                        className="w-full min-h-[46px] px-3.5 rounded-[12px] bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[14px] tabular-nums text-[#101A2E] focus:bg-white focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="form-close-date"
+                        className="block text-[13px] font-medium text-[#101A2E]/75 mb-1.5"
+                      >
+                        Close date
+                      </label>
+                      <input
+                        id="form-close-date"
+                        type="date"
+                        required
+                        value={closeDate}
+                        onChange={(e) => setCloseDate(e.target.value)}
+                        className="w-full min-h-[46px] px-3.5 rounded-[12px] bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[14px] tabular-nums text-[#101A2E] focus:bg-white focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none"
+                      />
+                    </div>
+
+                    <SelectField
+                      id="form-status"
+                      label="Status"
+                      value={status}
+                      onChange={(val) => setStatus(val as FormStatus)}
+                      options={[
+                        { value: 'draft', label: 'Draft' },
+                        { value: 'open', label: 'Open' },
+                        { value: 'closed', label: 'Closed' },
+                      ]}
+                    />
+                  </motion.div>
+                )}
+
+                {builderStep === 'questions' && (
+                  <motion.div
+                    key="step-questions"
+                    initial={{ opacity: 0, x: 10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: -10 }}
+                    transition={SPRING_SNAPPY}
+                    className="space-y-5"
+                  >
+                    {questionsLocked && (
+                      <div className="rounded-[14px] bg-[#F4F7FA] px-4 py-3 text-[13px] text-[#101A2E]/75 flex items-center gap-2.5">
+                        <Lock className="w-4 h-4 text-[#0E6E78] shrink-0" aria-hidden="true" />
+                        <span>
+                          Questions are locked once the form has been opened or has feedback.
+                        </span>
+                      </div>
+                    )}
+
+                    {/* AI Question Generator */}
+                    {!questionsLocked && (
+                      <form
+                        onSubmit={handleGenerateSubmit}
+                        className="rounded-[20px] bg-[#F4F7FA] p-5 space-y-4"
+                      >
+                        <fieldset disabled={generatingAI || saving} className="min-w-0 space-y-3.5">
+                          <legend className="sr-only">AI question settings</legend>
+                          <div className="flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 text-[#0E6E78]" aria-hidden="true" />
+                            <h3 className="font-heading text-[16px] font-bold text-[#101A2E]">
+                              Generate questions with AI
+                            </h3>
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
+                            <div>
+                              <label
+                                htmlFor="ai-instructions"
+                                className="block text-[12px] font-medium text-[#101A2E]/65 mb-1"
+                              >
+                                Instructions (optional)
+                              </label>
+                              <textarea
+                                id="ai-instructions"
+                                rows={2}
+                                maxLength={AI_QUESTION_LIMITS.maxInstructionsLength}
+                                value={aiInstructions}
+                                onChange={(e) => setAiInstructions(e.target.value)}
+                                aria-describedby="ai-instructions-counter"
+                                placeholder="Example: 10 questions, simple language, include 2 about lab guidance…"
+                                className="w-full px-3.5 py-2.5 rounded-[12px] bg-white border border-[#101A2E]/[0.1] text-[14px] text-[#101A2E] resize-y outline-none focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14"
+                              />
+                              <p
+                                id="ai-instructions-counter"
+                                className="text-right text-[11px] tabular-nums text-[#101A2E]/50 mt-1"
+                              >
+                                {aiInstructions.length} / {AI_QUESTION_LIMITS.maxInstructionsLength}
+                              </p>
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="ai-count"
+                                className="block text-[12px] font-medium text-[#101A2E]/65 mb-1"
+                              >
+                                Question count
+                              </label>
+                              <input
+                                id="ai-count"
+                                type="number"
+                                min={AI_QUESTION_LIMITS.minCount}
+                                max={AI_QUESTION_LIMITS.maxCount}
+                                step={1}
+                                placeholder={String(AI_QUESTION_LIMITS.defaultCount)}
+                                value={aiCount}
+                                onChange={(e) => setAiCount(e.target.value)}
+                                className="w-full min-h-[44px] px-3 rounded-[12px] bg-white border border-[#101A2E]/[0.1] text-[14px] tabular-nums text-[#101A2E] outline-none focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14"
+                              />
+                              <p className="mt-1 text-[11px] text-[#101A2E]/50">
+                                {AI_QUESTION_LIMITS.minCount}–{AI_QUESTION_LIMITS.maxCount} (default{' '}
+                                {AI_QUESTION_LIMITS.defaultCount})
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            {AI_PRESETS.map((preset) => (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => {
+                                  setAiInstructions(preset.instructions);
+                                  if (preset.count !== undefined) setAiCount(String(preset.count));
+                                }}
+                                className="min-h-[36px] px-3 rounded-full bg-white hover:bg-[#E4F1F2] hover:text-[#0A565E] text-[12px] font-medium text-[#101A2E] transition-colors cursor-pointer"
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <p className="text-[12px] text-[#101A2E]/55">{REGENERATION_WARNING}</p>
+                            <Button
+                              type="submit"
+                              variant="navy"
+                              loading={generatingAI}
+                              loadingLabel="Generating…"
+                            >
+                              <Sparkles className="w-4 h-4 text-[#CCE4E7]" aria-hidden="true" />
+                              <span>Generate with AI</span>
+                            </Button>
+                          </div>
+                        </fieldset>
+
+                        {aiError && (
+                          <div
+                            role="alert"
+                            className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
+                          >
+                            {aiError}
+                          </div>
+                        )}
+                        {aiMessage && (
+                          <div
+                            role="status"
+                            className="rounded-[12px] bg-[#E4F1F2] px-3.5 py-2.5 text-[13px] text-[#0A565E] font-medium"
+                          >
+                            {aiMessage}
+                          </div>
+                        )}
+                      </form>
+                    )}
+
+                    {/* Collapsible Category Accordions */}
+                    <fieldset disabled={questionEditsDisabled} className="min-w-0 space-y-3">
+                      <legend className="sr-only">Evaluation question list</legend>
+                      {categoriesInUse.map((cat) => {
+                        const catQuestions = builderQuestions.filter((q) => q.category === cat);
+                        const isExpanded = expandedCategories[cat] ?? true;
+                        return (
+                          <div
+                            key={cat}
+                            className={`rounded-[18px] border transition-colors overflow-hidden ${
+                              isExpanded
+                                ? 'border-[#0E6E78]/25 bg-white'
+                                : 'border-[#101A2E]/[0.08] bg-[#F7F9FC]'
+                            }`}
+                          >
+                            <div
+                              className={`px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                                isExpanded ? 'bg-[#E4F1F2]/55' : 'hover:bg-[#E4F1F2]/35'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                onClick={() =>
+                                  setExpandedCategories((prev) => ({
+                                    ...prev,
+                                    [cat]: !isExpanded,
+                                  }))
+                                }
+                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                              >
+                                <span
+                                  className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
+                                    isExpanded
+                                      ? 'bg-[#0E6E78] text-white'
+                                      : 'bg-white text-[#101A2E]/60'
+                                  }`}
+                                >
+                                  <ChevronDown
+                                    className={`w-4 h-4 transition-transform duration-200 ${
+                                      isExpanded ? 'rotate-180' : ''
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                </span>
+                                <h4 className="font-heading text-[15px] font-bold text-[#101A2E] truncate">
+                                  {cat}
+                                </h4>
+                                <StatusPill tone={isExpanded ? 'teal' : 'neutral'}>
+                                  <span className="tabular-nums">{catQuestions.length}</span>
+                                </StatusPill>
+                              </button>
+
+                              {!questionsLocked && (
+                                <button
+                                  type="button"
+                                  onClick={() => addManualQuestion(cat)}
+                                  className="min-h-[36px] px-3 rounded-full bg-white hover:bg-[#E4F1F2] text-[12px] font-semibold text-[#0E6E78] inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                                >
+                                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Add</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <AnimatePresence initial={false}>
+                              {isExpanded && (
+                                <motion.div
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{ height: 'auto', opacity: 1 }}
+                                  exit={{ height: 0, opacity: 0 }}
+                                  transition={SPRING_SNAPPY}
+                                  className="overflow-hidden"
+                                >
+                                  {catQuestions.length === 0 ? (
+                                    <p className="px-5 py-4 text-[13px] text-[#101A2E]/50">
+                                      No questions in this category yet. Drag a question here or
+                                      click Add.
+                                    </p>
+                                  ) : (
+                                    <ul className="divide-y divide-[#101A2E]/[0.06]">
+                                      {catQuestions.map((q) => {
+                                        const globalIdx = builderQuestions.findIndex(
+                                          (item) => item.id === q.id
+                                        );
+                                        const isDragTarget =
+                                          dragOverId === q.id && draggedId !== q.id;
+                                        return (
+                                          <li
+                                            key={q.id}
+                                            draggable={!questionEditsDisabled}
+                                            onDragStart={() => setDraggedId(q.id)}
+                                            onDragOver={(e) => {
+                                              if (questionEditsDisabled || !draggedId) return;
+                                              e.preventDefault();
+                                              setDragOverId(q.id);
+                                            }}
+                                            onDragLeave={() => setDragOverId(null)}
+                                            onDrop={(e) => {
+                                              if (questionEditsDisabled) return;
+                                              e.preventDefault();
+                                              if (draggedId) reorderByIds(draggedId, q.id);
+                                              setDraggedId(null);
+                                              setDragOverId(null);
+                                            }}
+                                            onDragEnd={() => {
+                                              setDraggedId(null);
+                                              setDragOverId(null);
+                                            }}
+                                            className={`p-3.5 flex flex-col lg:flex-row lg:items-center gap-2.5 transition-colors ${
+                                              isDragTarget ? 'bg-[#E4F1F2]' : 'bg-white'
+                                            }`}
+                                          >
+                                            <div className="flex items-center gap-2 flex-1 min-w-0">
+                                              <span
+                                                aria-hidden="true"
+                                                title="Drag to reorder"
+                                                className="w-8 h-10 flex items-center justify-center text-[#101A2E]/35 cursor-grab active:cursor-grabbing shrink-0"
+                                              >
+                                                <GripVertical className="w-4 h-4" />
+                                              </span>
+                                              <input
+                                                type="text"
+                                                aria-label={`Question ${globalIdx + 1} text`}
+                                                value={q.text}
+                                                onChange={(e) =>
+                                                  updateQuestion(q.id, { text: e.target.value })
+                                                }
+                                                className="flex-1 min-h-[42px] px-3 rounded-[10px] bg-[#F4F7FA] border border-[#101A2E]/[0.08] text-[14px] text-[#101A2E] focus:bg-white focus:border-[#0E6E78] outline-none"
+                                              />
+                                            </div>
+
+                                            <div className="flex items-center gap-1.5 shrink-0 justify-end">
+                                              <div className="w-44 sm:w-48">
+                                                <SelectField
+                                                  size="sm"
+                                                  align="right"
+                                                  ariaLabel={`Category for question ${globalIdx + 1}`}
+                                                  value={q.category}
+                                                  disabled={questionEditsDisabled}
+                                                  onChange={(val) =>
+                                                    updateQuestion(q.id, { category: val })
+                                                  }
+                                                  options={QUESTION_CATEGORIES.map((cOpt) => ({
+                                                    value: cOpt,
+                                                    label: cOpt,
+                                                  }))}
+                                                />
+                                              </div>
+                                              <button
+                                                type="button"
+                                                disabled={globalIdx === 0 || questionEditsDisabled}
+                                                onClick={() => moveQuestionStep(q.id, -1)}
+                                                aria-label="Move question up"
+                                                className="w-9 h-9 rounded-[10px] bg-[#F4F7FA] hover:bg-[#EDF1F6] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                                              >
+                                                <ArrowUp className="w-4 h-4" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={
+                                                  globalIdx === builderQuestions.length - 1 ||
+                                                  questionEditsDisabled
+                                                }
+                                                onClick={() => moveQuestionStep(q.id, 1)}
+                                                aria-label="Move question down"
+                                                className="w-9 h-9 rounded-[10px] bg-[#F4F7FA] hover:bg-[#EDF1F6] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                                              >
+                                                <ArrowDown className="w-4 h-4" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={questionEditsDisabled}
+                                                onClick={() => removeQuestion(q.id)}
+                                                aria-label="Delete question"
+                                                className="w-9 h-9 rounded-[10px] bg-[#F4F7FA] text-[#101A2E]/55 hover:text-[#B42318] hover:bg-[#FEF3F2] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+                                              >
+                                                <Trash2 className="w-4 h-4" />
+                                              </button>
+                                            </div>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  )}
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </div>
+                        );
+                      })}
+                    </fieldset>
+                  </motion.div>
+                )}
+
+                {builderStep === 'review' && (
+                  <motion.div
+                    key="step-review"
+                    initial={{ opacity: 0, x: 10 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 10 }}
+                    transition={SPRING_SNAPPY}
+                    className="space-y-4"
+                  >
+                    <div className="rounded-[18px] bg-[#F4F7FA] p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-[14px]">
+                      <div>
+                        <span className="text-[12px] text-[#101A2E]/55 block">Title</span>
+                        <span className="font-semibold text-[#101A2E]">
+                          {title.trim() || 'Auto-generated on save'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[12px] text-[#101A2E]/55 block">Class &amp; semester</span>
+                        <span className="font-semibold text-[#101A2E]">
+                          {selectedClassName} · {semester}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[12px] text-[#101A2E]/55 block">Status</span>
+                        <StatusPill tone={status === 'open' ? 'green' : status === 'draft' ? 'purple' : 'neutral'}>
+                          {status.charAt(0).toUpperCase() + status.slice(1)}
+                        </StatusPill>
+                      </div>
+                      <div>
+                        <span className="text-[12px] text-[#101A2E]/55 block">Window</span>
+                        <span className="font-semibold text-[#101A2E] tabular-nums">
+                          {openDate || 'Not set'} to {closeDate || 'Not set'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[12px] text-[#101A2E]/55 block">Minimum attendance</span>
+                        <span className="font-semibold text-[#101A2E] tabular-nums">
+                          {minAttendance}%
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[12px] text-[#101A2E]/55 block">Questions</span>
+                        <span className="font-semibold text-[#101A2E] tabular-nums">
+                          {builderQuestions.length} criteria
+                        </span>
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              <div className="pt-4 border-t border-[#101A2E]/[0.07] flex flex-wrap items-center justify-between gap-3">
+                <Button variant="secondary" onClick={closeBuilder} disabled={saving}>
+                  Cancel
+                </Button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {builderStep === 'details' && (
+                    <Button variant="navy" onClick={() => setBuilderStep('questions')}>
+                      Next: Questions
+                    </Button>
+                  )}
+                  {builderStep === 'questions' && (
+                    <>
+                      <Button variant="secondary" onClick={() => setBuilderStep('details')}>
+                        Back
+                      </Button>
+                      <Button variant="navy" onClick={() => setBuilderStep('review')}>
+                        Next: Review
+                      </Button>
+                    </>
+                  )}
+                  {builderStep === 'review' && (
+                    <>
+                      <Button variant="secondary" onClick={() => setBuilderStep('questions')}>
+                        Back
+                      </Button>
+                      <Button
+                        variant="primary"
+                        disabled={saving || generatingAI}
+                        loading={saving}
+                        loadingLabel="Saving form…"
+                        onClick={() => void handleSaveForm()}
+                      >
+                        {editingFormId ? 'Update form' : 'Save evaluation form'}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </Panel>
+          </motion.section>
+        )}
+      </AnimatePresence>
+
+      {loading && <LoadingState label="Loading evaluation forms…" rows={4} />}
       {!loading && error && <ErrorState message={error} onRetry={loadForms} />}
 
       {!loading && !error && forms.length === 0 && (
         <EmptyState
-          title="No Evaluation Forms"
+          title="No evaluation forms"
           description="Create an evaluation form for a class and semester to start collecting student feedback."
-          actionLabel="Create Evaluation Form"
+          actionLabel="Create evaluation form"
           onAction={openNewBuilder}
         />
       )}
@@ -734,68 +980,64 @@ export function AdminFormsPage() {
                 ? Math.min(100, Math.round((form.submittedCount / form.eligibleCount) * 1000) / 10)
                 : 0;
             return (
-              <article
-                key={form.id}
-                className="bg-white border border-slate-300 p-5 sm:p-6 space-y-4"
-              >
+              <Panel key={form.id} className="p-5 sm:p-6 space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <h2 className="font-heading text-lg font-bold text-[#0F1B2D]">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-heading text-[18px] font-bold text-[#101A2E]">
                         {form.title}
                       </h2>
                       <FeedbackStateBadge state={form.availability} />
                     </div>
-                    <p className="text-sm text-slate-600 mt-1">
-                      {form.className} · {form.semester} · Min Attendance:{' '}
-                      <strong className="tabular-nums text-[#0F1B2D]">{form.minAttendance}%</strong> ·{' '}
-                      <span className="tabular-nums">
-                        {form.openDate} to {form.closeDate}
-                      </span>{' '}
-                      · {form.questions.length} questions
+                    <p className="text-[13px] text-[#101A2E]/60 mt-1">
+                      {form.className} · {form.semester} · Min{' '}
+                      <strong className="tabular-nums text-[#101A2E]">
+                        {form.minAttendance}%
+                      </strong>{' '}
+                      · <span className="tabular-nums">{form.openDate} to {form.closeDate}</span> ·{' '}
+                      <span className="tabular-nums">{form.questions.length} questions</span>
                     </p>
                     {form.availability === 'expired' && (
-                      <p className="text-sm text-slate-600 mt-1">
+                      <p className="text-[13px] text-[#5B358D] mt-1">
                         The evaluation window ended. Edit the dates to accept feedback again.
                       </p>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => openEditBuilder(form)}
                       disabled={saving}
-                      className="min-h-[44px] px-3.5 py-2 border border-slate-400 bg-white hover:bg-slate-50 text-xs sm:text-sm font-medium text-[#0F1B2D] cursor-pointer"
                     >
-                      Edit Form
-                    </button>
+                      Edit form
+                    </Button>
                     {form.status !== 'open' && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="primary"
+                        size="sm"
                         onClick={() => handleStatusChange(form.id, 'open')}
-                        className="min-h-[44px] px-3.5 py-2 bg-[#0B6E79] hover:bg-[#08545D] text-white text-xs sm:text-sm font-medium cursor-pointer"
                       >
-                        Set Open
-                      </button>
+                        Set open
+                      </Button>
                     )}
                     {form.status === 'open' && (
-                      <button
-                        type="button"
+                      <Button
+                        variant="navy"
+                        size="sm"
                         onClick={() => handleStatusChange(form.id, 'closed')}
-                        className="min-h-[44px] px-3.5 py-2 bg-[#0F1B2D] hover:bg-[#1A2B45] text-white text-xs sm:text-sm font-medium cursor-pointer"
                       >
-                        Close Form
-                      </button>
+                        Close form
+                      </Button>
                     )}
                   </div>
                 </div>
 
-                {/* Live Response-Rate Bar */}
-                <div className="pt-2 border-t border-slate-200">
-                  <div className="flex justify-between text-xs font-medium text-[#0F1B2D] tabular-nums mb-1.5">
-                    <span>Live Response Rate</span>
-                    <span>
+                <div className="pt-2">
+                  <div className="flex justify-between text-[12px] font-medium text-[#101A2E]/70 tabular-nums mb-1.5">
+                    <span>Live response rate</span>
+                    <span className="font-semibold text-[#101A2E]">
                       {form.submittedCount} of {form.eligibleCount} eligible students ({pct}%)
                     </span>
                   </div>
@@ -805,16 +1047,34 @@ export function AdminFormsPage() {
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-label={`${form.title} response rate ${pct}%`}
-                    className="h-3 w-full bg-[#EDF1F5] border border-slate-300"
+                    className="h-2 w-full rounded-full bg-[#EDF1F6] overflow-hidden"
                   >
-                    <div className="h-full bg-[#0B6E79] transition-all" style={{ width: `${pct}%` }} />
+                    <motion.div
+                      initial={{ width: 0 }}
+                      animate={{ width: `${pct}%` }}
+                      transition={{ duration: 0.5, ease: EASE_SETTLE }}
+                      className="h-full rounded-full bg-[#0E6E78]"
+                    />
                   </div>
                 </div>
-              </article>
+              </Panel>
             );
           })}
         </div>
       )}
+
+      <ConfirmSheet
+        open={confirmRegenerateOpen}
+        onClose={() => setConfirmRegenerateOpen(false)}
+        onConfirm={() => {
+          setConfirmRegenerateOpen(false);
+          void runAiGeneration();
+        }}
+        title="Replace unsaved questions?"
+        description={REGENERATION_WARNING}
+        confirmLabel="Regenerate questions"
+        tone="primary"
+      />
     </div>
   );
 }
