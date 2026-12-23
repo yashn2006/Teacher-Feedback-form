@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SIES Teacher Evaluation System</title>
+    <meta name="description" content="Academic faculty evaluation portal for students, Heads of Department, and college administration at SIES." />
+    <meta property="og:title" content="SIES Teacher Evaluation System" />
+    <meta property="og:description" content="Academic faculty evaluation portal for students, Heads of Department, and college administration at SIES." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="/assets/index-CFpSf95Z.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-YaiCtkd-.css">
+  </head>
+  <body class="bg-[#EDF1F5] text-[#0F1B2D] antialiased selection:bg-[#0B6E79] selection:text-white">
+    <div id="root"></div>
+  <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"e274506dd98a4734aed940c0ca4ae783","r":1,"spa":2}' crossorigin="anonymous"></script>
+</body>
+</html>
