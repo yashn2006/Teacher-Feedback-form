@@ -95,6 +95,8 @@ function toReportRow(row: AnalysisRow, scored: ScoredRow | undefined, includeAss
     course: row.course,
     subjectCode: row.subject_code,
     subjectName: row.subject_name,
+    subjectType: row.subject_type,
+    electiveGroup: row.elective_group,
     academicYear: row.academic_year,
     semester: row.semester,
     batch: row.batch,

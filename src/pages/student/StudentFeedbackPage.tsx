@@ -406,7 +406,14 @@ export function StudentFeedbackPage() {
         {/* Active Evaluation Flow */}
         {!loading && !error && !submittedReceipt && data && data.feedbackState === 'open' && data.form && (
           <>
-            {subjects.length === 0 ? (
+            {(data.missingElectiveGroups?.length ?? 0) > 0 ? (
+              <EmptyState
+                title="Elective choice not recorded"
+                description={`Your choice has not been recorded for: ${data.missingElectiveGroups.join(', ')}. Please ask your administrator to record your elective choice before submitting feedback.`}
+                actionLabel="Return to dashboard"
+                onAction={() => navigate('/dashboard')}
+              />
+            ) : subjects.length === 0 ? (
               <EmptyState
                 title="No subjects assigned"
                 description="No teachers have been mapped to your class for this semester yet. Please contact your department administrator."
@@ -496,7 +503,9 @@ export function StudentFeedbackPage() {
                                   {sub.teacherName}
                                 </p>
                                 <p className="text-[12px] text-[#101A2E]/60 truncate">
-                                  {sub.subjectName} · {sub.teachingMode}
+                                  {sub.subjectName}
+                                  {sub.subjectType !== 'Core' ? ` (${sub.subjectType})` : ''} ·{' '}
+                                  {sub.teachingMode}
                                   {sub.batch ? ` · ${sub.batch}` : ''}
                                 </p>
                               </div>
@@ -557,6 +566,15 @@ export function StudentFeedbackPage() {
                                 </h1>
                                 <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[#101A2E]/65">
                                   <span>{currentSubject.subjectName}</span>
+                                  {currentSubject.subjectType !== 'Core' && (
+                                    <StatusPill
+                                      tone={currentSubject.subjectType === 'OE' ? 'teal' : 'purple'}
+                                    >
+                                      {currentSubject.electiveGroup
+                                        ? `${currentSubject.subjectType} · ${currentSubject.electiveGroup}`
+                                        : currentSubject.subjectType}
+                                    </StatusPill>
+                                  )}
                                   {currentSubject.batch && (
                                     <StatusPill tone="purple">{currentSubject.batch}</StatusPill>
                                   )}
@@ -764,6 +782,15 @@ export function StudentFeedbackPage() {
                                         <h2 className="font-heading text-[16px] font-bold text-[#101A2E]">
                                           {sub.teacherName}
                                         </h2>
+                                        {sub.subjectType !== 'Core' && (
+                                          <StatusPill
+                                            tone={sub.subjectType === 'OE' ? 'teal' : 'purple'}
+                                          >
+                                            {sub.electiveGroup
+                                              ? `${sub.subjectType} · ${sub.electiveGroup}`
+                                              : sub.subjectType}
+                                          </StatusPill>
+                                        )}
                                         {sub.batch && <StatusPill tone="purple">{sub.batch}</StatusPill>}
                                         <StatusPill tone="teal">{sub.teachingMode}</StatusPill>
                                         <StatusPill tone={complete ? 'green' : 'red'}>

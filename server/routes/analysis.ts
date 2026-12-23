@@ -121,9 +121,28 @@ analysisRouter.post(
     const [forms, rows] = await Promise.all([
       db.query<ClassParticipation>(
         `select c.id as class_id, c.name as class_name, c.level, c.course, f.academic_year, f.semester,
-                (select count(*) from students s
-                  where s.class_id = f.class_id and s.semester = f.semester
-                    and s.attendance_percent >= f.min_attendance)::int as eligible,
+                (
+                  (select count(*) from students s
+                    where s.class_id = f.class_id
+                      and s.semester = f.semester
+                      and coalesce(s.academic_year, f.academic_year) = f.academic_year
+                      and s.attendance_percent >= f.min_attendance
+                      and not exists (
+                        select 1 from student_enrollments e
+                         where e.student_id = s.id
+                           and e.academic_year = f.academic_year
+                           and e.class_id = f.class_id
+                           and e.semester = f.semester
+                           and e.status = 'promoted'
+                      ))
+                  +
+                  (select count(*) from student_enrollments e
+                    where e.academic_year = f.academic_year
+                      and e.class_id = f.class_id
+                      and e.semester = f.semester
+                      and e.status = 'promoted'
+                      and e.attendance_percent >= f.min_attendance)
+                )::int as eligible,
                 (select count(*) from submissions sub where sub.form_id = f.id)::int as submitted
            from forms f join classes c on c.id = f.class_id
           where f.status <> 'draft' and ${scope.sql} and ${periodFilterSql}
@@ -142,6 +161,8 @@ analysisRouter.post(
       department: row.department,
       subjectCode: row.subject_code,
       subjectName: row.subject_name,
+      subjectType: row.subject_type,
+      electiveGroup: row.elective_group,
       teachingMode: row.teaching_mode,
       className: row.class_name,
       level: row.level,

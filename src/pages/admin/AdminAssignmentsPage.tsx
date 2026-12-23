@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, Link2, Plus, RefreshCw, X } from 'lucide-react';
+import { Check, Edit3, Link2, Plus, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from '../../services/api';
 import {
+  SUBJECT_TYPES,
   TEACHING_MODES,
   type AcademicClass,
   type Subject,
+  type SubjectType,
   type Teacher,
   type TeachingAssignment,
   type TeachingMode,
@@ -13,9 +15,11 @@ import {
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
 import {
   Button,
+  FloatingField,
   LargePageHeader,
   Panel,
   SelectField,
+  Sheet,
   SPRING_SNAPPY,
   StatusPill,
 } from '../../components/ui';
@@ -43,6 +47,11 @@ export function AdminAssignmentsPage() {
   const [replaceTeachingModes, setReplaceTeachingModes] = useState<Record<string, TeachingMode>>({});
   const [replaceBatches, setReplaceBatches] = useState<Record<string, string>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
+  const [editSubType, setEditSubType] = useState<SubjectType>('Core');
+  const [editSubGroup, setEditSubGroup] = useState('');
+  const [savingSubjectType, setSavingSubjectType] = useState(false);
+  const [editSubjectError, setEditSubjectError] = useState<string | null>(null);
 
   const loadData = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
@@ -156,6 +165,39 @@ export function AdminAssignmentsPage() {
       setRowErrors((current) => ({ ...current, [subject.id]: message }));
     } finally {
       setSavingSubjectId(null);
+    }
+  }
+
+  function openEditSubject(sub: Subject) {
+    setEditSubjectError(null);
+    setEditingSubject(sub);
+    setEditSubType(sub.subjectType);
+    setEditSubGroup(sub.electiveGroup ?? '');
+  }
+
+  async function handleSaveSubjectType(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingSubject) return;
+    setEditSubjectError(null);
+    const cleanGroup = editSubType === 'Core' ? null : editSubGroup.trim() || null;
+    if (editSubType === 'Elective' && !cleanGroup) {
+      setEditSubjectError('Elective subjects must have a choice group.');
+      return;
+    }
+    setSavingSubjectType(true);
+    try {
+      await api.updateSubject(editingSubject.id, {
+        subjectType: editSubType,
+        electiveGroup: cleanGroup,
+      });
+      const updatedId = editingSubject.id;
+      setEditingSubject(null);
+      await loadData(false);
+      showSaved(updatedId);
+    } catch (err) {
+      setEditSubjectError(err instanceof Error ? err.message : 'Failed to update subject type.');
+    } finally {
+      setSavingSubjectType(false);
     }
   }
 
@@ -275,6 +317,13 @@ export function AdminAssignmentsPage() {
                               {sub.name}
                             </h3>
                             <StatusPill tone="neutral">{sub.semester}</StatusPill>
+                            {sub.subjectType !== 'Core' && (
+                              <StatusPill tone={sub.subjectType === 'OE' ? 'teal' : 'purple'}>
+                                {sub.electiveGroup
+                                  ? `${sub.subjectType} · ${sub.electiveGroup}`
+                                  : sub.subjectType}
+                              </StatusPill>
+                            )}
                           </div>
                         </div>
 
@@ -298,6 +347,15 @@ export function AdminAssignmentsPage() {
                           ) : (
                             <StatusPill tone="purple">Unassigned</StatusPill>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() => openEditSubject(sub)}
+                            className="min-h-[36px] px-3 rounded-full text-[13px] font-semibold inline-flex items-center gap-1.5 bg-[#F4F7FA] hover:bg-[#EDF1F6] text-[#101A2E] transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Type</span>
+                          </button>
 
                           <button
                             type="button"
@@ -622,6 +680,77 @@ export function AdminAssignmentsPage() {
           ))}
         </div>
       )}
+
+      <Sheet
+        open={editingSubject !== null}
+        onClose={() => setEditingSubject(null)}
+        title="Set subject type"
+        description={editingSubject ? `${editingSubject.code} · ${editingSubject.name}` : undefined}
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setEditingSubject(null)}
+              disabled={savingSubjectType}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="assign-edit-subject-type"
+              variant="primary"
+              loading={savingSubjectType}
+              loadingLabel="Saving…"
+            >
+              Save changes
+            </Button>
+          </>
+        }
+      >
+        <form id="assign-edit-subject-type" onSubmit={handleSaveSubjectType} className="space-y-4">
+          {editSubjectError && (
+            <div role="alert" className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]">
+              {editSubjectError}
+            </div>
+          )}
+          <SelectField
+            id="assign-sub-type"
+            label="Subject type"
+            value={editSubType}
+            onChange={(val) => {
+              const next = val as SubjectType;
+              setEditSubType(next);
+              if (next === 'Core') setEditSubGroup('');
+            }}
+            options={SUBJECT_TYPES.map((t) => ({
+              value: t,
+              label: t,
+              description:
+                t === 'Core'
+                  ? 'Compulsory for every student'
+                  : t === 'OE'
+                  ? 'Open elective (group optional)'
+                  : 'Requires a choice group',
+            }))}
+          />
+          {editSubType !== 'Core' && (
+            <FloatingField
+              id="assign-sub-group"
+              label={editSubType === 'Elective' ? 'Choice group' : 'Choice group (optional)'}
+              hint={
+                editSubType === 'Elective'
+                  ? 'Required. Example: Elective-1'
+                  : 'Leave blank if compulsory OE, or enter e.g. OE-1'
+              }
+              value={editSubGroup}
+              onChange={(e) => setEditSubGroup(e.target.value)}
+              maxLength={50}
+              required={editSubType === 'Elective'}
+            />
+          )}
+        </form>
+      </Sheet>
     </div>
   );
 }

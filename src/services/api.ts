@@ -1,5 +1,6 @@
 import {
   AcademicClass,
+  ActiveElectiveGroup,
   AdminUser,
   AnalysisFilters,
   AnalysisReportPayload,
@@ -13,8 +14,11 @@ import {
   StaffTeacherAiReport,
   StudentDashboardPayload,
   StudentImportRow,
+  StudentPromotionCommitPayload,
+  StudentPromotionPreviewPayload,
   StudentRecord,
   Subject,
+  SubjectType,
   SubmittedFeedbackEntry,
   Teacher,
   TeacherAiReport,
@@ -60,7 +64,11 @@ export const API_ENDPOINTS = {
   assignments: '/api/admin/assignments',
   assignmentById: (id: string) => `/api/admin/assignments/${id}`,
   students: '/api/admin/students',
+  studentById: (id: string) => `/api/admin/students/${id}`,
   studentsImport: '/api/admin/students/import',
+  studentsPromotePreview: '/api/admin/students/promote/preview',
+  studentsPromote: '/api/admin/students/promote',
+  studentChoices: (id: string) => `/api/admin/students/${id}/choices`,
   studentResetPassword: (id: string) => `/api/admin/students/${id}/reset-password`,
   forms: '/api/admin/forms',
   formStatus: (id: string) => `/api/admin/forms/${id}/status`,
@@ -318,8 +326,20 @@ export const api = {
     await request('DELETE', API_ENDPOINTS.classById(id));
   },
 
-  createSubject(payload: Omit<Subject, 'id'>) {
+  createSubject(
+    payload: Omit<Subject, 'id' | 'subjectType' | 'electiveGroup'> & {
+      subjectType?: SubjectType;
+      electiveGroup?: string | null;
+    }
+  ) {
     return request<Subject>('POST', API_ENDPOINTS.subjects, payload);
+  },
+
+  updateSubject(
+    id: string,
+    payload: { subjectType: SubjectType; electiveGroup: string | null }
+  ) {
+    return request<Subject>('PATCH', API_ENDPOINTS.subjectById(id), payload);
   },
 
   async deleteSubject(id: string): Promise<void> {
@@ -379,6 +399,8 @@ export const api = {
     batch?: string | null;
     teachingMode?: TeachingMode;
     addAnother?: boolean;
+    subjectType?: SubjectType;
+    electiveGroup?: string | null;
   }) {
     return request<TeachingAssignment>('POST', API_ENDPOINTS.assignments, payload);
   },
@@ -388,9 +410,87 @@ export const api = {
   },
 
   getStudents() {
-    return request<{ students: Array<Omit<StudentRecord, 'password'>>; classes: AcademicClass[] }>(
-      'GET',
-      API_ENDPOINTS.students
+    return request<{
+      students: Array<Omit<StudentRecord, 'password'>>;
+      classes: AcademicClass[];
+      electiveGroups: ActiveElectiveGroup[];
+    }>('GET', API_ENDPOINTS.students);
+  },
+
+  createStudent(payload: {
+    rollNumber: string;
+    name: string;
+    classId: string;
+    semester: string;
+    academicYear?: string;
+    batch: string | null;
+    attendancePercent?: number;
+    choices: Array<{ electiveGroup: string; subjectId: string | null }>;
+  }) {
+    return request<{ student: Omit<StudentRecord, 'password'>; tempPassword: string }>(
+      'POST',
+      API_ENDPOINTS.students,
+      payload
+    );
+  },
+
+  updateStudent(
+    studentId: string,
+    payload: {
+      name: string;
+      batch: string | null;
+      choices: Array<{ electiveGroup: string; subjectId: string | null }>;
+    }
+  ) {
+    return request<Omit<StudentRecord, 'password'>>(
+      'PUT',
+      API_ENDPOINTS.studentById(studentId),
+      payload
+    );
+  },
+
+  previewStudentPromotion(payload: {
+    promotionType: 'semester' | 'year';
+    sourceClassId: string;
+    sourceSemester: string;
+    sourceAcademicYear?: string;
+    targetClassId?: string;
+    targetSemester?: string;
+    targetAcademicYear?: string;
+  }) {
+    return request<StudentPromotionPreviewPayload>(
+      'POST',
+      API_ENDPOINTS.studentsPromotePreview,
+      payload
+    );
+  },
+
+  commitStudentPromotion(payload: {
+    promotionType: 'semester' | 'year';
+    sourceClassId: string;
+    sourceSemester: string;
+    sourceAcademicYear?: string;
+    targetClassId?: string;
+    targetSemester?: string;
+    targetAcademicYear?: string;
+    studentIds: string[];
+    keepBatch?: boolean;
+  }) {
+    return request<StudentPromotionCommitPayload>(
+      'POST',
+      API_ENDPOINTS.studentsPromote,
+      payload
+    );
+  },
+
+  saveStudentChoices(
+    studentId: string,
+    choices: Array<{ electiveGroup: string; subjectId: string | null }>
+  ) {
+    return request<Omit<StudentRecord, 'password'>>(
+      'PUT',
+      API_ENDPOINTS.studentChoices(studentId),
+      { choices }
     );
   },
 

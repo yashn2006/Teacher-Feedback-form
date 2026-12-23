@@ -1,10 +1,11 @@
-import { TEACHING_MODES, type ClassLevel, type TeachingMode } from '../src/types';
+import { SUBJECT_TYPES, TEACHING_MODES, type ClassLevel, type SubjectType, type TeachingMode } from '../src/types';
 
 export const TEACHER_IMPORT_MAX_ROWS = 5000;
 export const TEACHER_IMPORT_SHEET_NAME = 'TeachersImport';
 export const TEACHER_IMPORT_TEMPLATE_URL = '/SIES_Teacher_Import_Template.xlsx';
 export const DEFAULT_TEACHER_DESIGNATION = 'Assistant Professor';
 export const DEFAULT_SUBJECT_CREDITS = 3;
+export const DEFAULT_SUBJECT_TYPE: SubjectType = 'Core';
 export const DEFAULT_TEACHING_MODE: TeachingMode = 'Lecture + Practical';
 
 export const TEACHER_EMAIL_DOMAIN = 'sies.edu.in';
@@ -15,6 +16,8 @@ export const TEACHER_IMPORT_COLUMNS = [
   'className',
   'semester',
   'subjectName',
+  'subjectType',
+  'electiveGroup',
   'teachingMode',
   'batch',
   'academicYear',
@@ -80,12 +83,22 @@ const TEACHING_MODE_BY_KEY = new Map<string, TeachingMode>(
   TEACHING_MODES.map((mode) => [mode.toLowerCase().replace(/\s+/g, ' '), mode])
 );
 
+const SUBJECT_TYPE_BY_KEY = new Map<string, SubjectType>([
+  ...SUBJECT_TYPES.map((t): [string, SubjectType] => [t.toLowerCase(), t]),
+  ['open elective', 'OE'],
+  ['openelective', 'OE'],
+  ['compulsory', 'Core'],
+  ['mandatory', 'Core'],
+]);
+
 const HEADER_ALIASES: Record<(typeof TEACHER_IMPORT_COLUMNS)[number], string[]> = {
   teacherName: ['teacherName', 'teacherName*', 'teacher_name', 'Teacher Name', 'Teacher Name*', 'Teacher', 'Faculty Name'],
   teacherDepartment: ['teacherDepartment', 'teacherDepartment*', 'teacher_department', 'Teacher Department', 'Teacher Department*', 'Department'],
   className: ['className', 'className*', 'class_name', 'Class Name', 'Class Name*', 'Class'],
   semester: ['semester', 'semester*', 'Semester', 'Semester*', 'Sem'],
   subjectName: ['subjectName', 'subjectName*', 'subject_name', 'Subject Name', 'Subject Name*', 'Subject'],
+  subjectType: ['subjectType', 'subject_type', 'Subject Type', 'Type'],
+  electiveGroup: ['electiveGroup', 'elective_group', 'Elective Group', 'choiceGroup', 'choice_group', 'Choice Group'],
   teachingMode: ['teachingMode', 'teaching_mode', 'Teaching Mode', 'Mode'],
   batch: ['batch', 'Batch'],
   academicYear: ['academicYear', 'academic_year', 'Academic Year', 'Year'],
@@ -106,6 +119,17 @@ export function normalizeEmail(value: string | null | undefined): string {
 export function normalizeBatch(value: string | null | undefined): string | null {
   const cleaned = normalizeWhitespace(value ?? '').toUpperCase();
   return cleaned || null;
+}
+
+export function normalizeElectiveGroup(value: string | null | undefined): string | null {
+  const cleaned = normalizeWhitespace(value ?? '');
+  return cleaned || null;
+}
+
+export function normalizeSubjectType(value: string | null | undefined): SubjectType | null {
+  const cleaned = normalizeWhitespace(value ?? '');
+  if (!cleaned) return DEFAULT_SUBJECT_TYPE;
+  return SUBJECT_TYPE_BY_KEY.get(cleaned.toLowerCase()) ?? null;
 }
 
 export function normalizeSemester(value: string): string {
@@ -309,6 +333,8 @@ export function extractTeacherImportRow(raw: Record<string, unknown>, rowNumber:
     className: normalizeWhitespace(pick('className')),
     semester: normalizeWhitespace(pick('semester')),
     subjectName: normalizeWhitespace(pick('subjectName')),
+    subjectType: normalizeWhitespace(pick('subjectType')),
+    electiveGroup: normalizeWhitespace(pick('electiveGroup')),
     teachingMode: normalizeWhitespace(pick('teachingMode')),
     batch: normalizeWhitespace(pick('batch')).toUpperCase(),
     academicYear: normalizeWhitespace(pick('academicYear')),

@@ -2,19 +2,31 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   CheckCircle2,
   Copy,
   Download,
+  Edit3,
   FileSpreadsheet,
   KeyRound,
+  Lock,
+  Plus,
   Search,
   Upload,
   X,
 } from 'lucide-react';
 import { api, type ImportedStudentCredential } from '../../services/api';
-import type { AcademicClass, StudentImportRow, StudentRecord } from '../../types';
+import type {
+  AcademicClass,
+  ActiveElectiveGroup,
+  StudentImportRow,
+  StudentPromotionCommitPayload,
+  StudentRecord,
+} from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
+import { StudentFormSheet } from '../../components/StudentFormSheet';
+import { PromoteStudentsSheet } from '../../components/PromoteStudentsSheet';
 import {
   ROLL_NUMBER_ERROR_MESSAGE,
   ROLL_NUMBER_MAX_LENGTH,
@@ -33,12 +45,26 @@ import {
 export function AdminStudentsPage() {
   const [students, setStudents] = useState<Array<Omit<StudentRecord, 'password'>>>([]);
   const [classes, setClasses] = useState<AcademicClass[]>([]);
+  const [electiveGroups, setElectiveGroups] = useState<ActiveElectiveGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState('ALL');
   const [batchFilter, setBatchFilter] = useState('ALL');
+  const [choiceFilter, setChoiceFilter] = useState<'ALL' | 'MISSING'>('ALL');
+
+  // Edit elective choices sheet state
+  const [editingStudent, setEditingStudent] = useState<Omit<StudentRecord, 'password'> | null>(null);
+  const [draftChoices, setDraftChoices] = useState<Record<string, string>>({});
+  const [savingChoices, setSavingChoices] = useState(false);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
+
+  // Add / Edit student sheet & Promote students sheet state
+  const [studentFormOpen, setStudentFormOpen] = useState(false);
+  const [studentFormTarget, setStudentFormTarget] = useState<Omit<StudentRecord, 'password'> | null>(null);
+  const [promoteOpen, setPromoteOpen] = useState(false);
+  const [promotionNotice, setPromotionNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -67,6 +93,7 @@ export function AdminStudentsPage() {
       const res = await api.getStudents();
       setStudents(res.students);
       setClasses(res.classes);
+      setElectiveGroups(res.electiveGroups ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load student records.');
     } finally {
@@ -78,23 +105,35 @@ export function AdminStudentsPage() {
     loadStudents();
   }, [loadStudents]);
 
+  const missingChoiceStudents = useMemo(
+    () => students.filter((s) => (s.missingElectiveGroups?.length ?? 0) > 0),
+    [students]
+  );
+
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return students.filter((s) => {
       if (classFilter !== 'ALL' && s.classId !== classFilter) return false;
       if (batchFilter === 'NONE' && s.batch !== null) return false;
       if (batchFilter !== 'ALL' && batchFilter !== 'NONE' && s.batch !== batchFilter) return false;
+      if (choiceFilter === 'MISSING' && (s.missingElectiveGroups?.length ?? 0) === 0) return false;
       if (q) {
         return (
           s.name.toLowerCase().includes(q) ||
           s.rollNumber.toLowerCase().includes(q) ||
           s.className.toLowerCase().includes(q) ||
-          s.batch?.toLowerCase().includes(q)
+          s.batch?.toLowerCase().includes(q) ||
+          s.electiveChoices?.some(
+            (c) =>
+              c.subjectName.toLowerCase().includes(q) ||
+              c.subjectCode.toLowerCase().includes(q) ||
+              c.electiveGroup.toLowerCase().includes(q)
+          )
         );
       }
       return true;
     });
-  }, [students, search, classFilter, batchFilter]);
+  }, [students, search, classFilter, batchFilter, choiceFilter]);
 
   const batches = useMemo(
     () =>
@@ -103,8 +142,53 @@ export function AdminStudentsPage() {
   );
 
   function validateRawRows(rawRows: Array<Record<string, unknown>>): StudentImportRow[] {
-    const classNames = new Set(classes.map((c) => c.name.toLowerCase()));
+    const classByName = new Map(classes.map((c) => [c.name.toLowerCase(), c]));
+    const studentByRoll = new Map(students.map((s) => [s.rollNumber.toUpperCase(), s]));
     const seenRolls = new Set<string>();
+
+    const validateChoiceCell = (
+      cls: AcademicClass,
+      semester: string,
+      type: 'OE' | 'Elective',
+      rawValue: string
+    ): { ok: true; subjectId: string; electiveGroup: string } | { ok: false; error: string } => {
+      const matchingGroups = electiveGroups.filter(
+        (g) => g.classId === cls.id && g.semester === semester && g.subjectType === type
+      );
+      if (matchingGroups.length === 0) {
+        return {
+          ok: false,
+          error: `No grouped ${type} subject exists for ${cls.name} (${semester})`,
+        };
+      }
+      if (matchingGroups.length > 1) {
+        const names = matchingGroups.map((g) => g.electiveGroup).sort().join(', ');
+        return {
+          ok: false,
+          error: `${cls.name} (${semester}) has more than one ${type} choice group (${names}). Edit choices manually per group`,
+        };
+      }
+      const group = matchingGroups[0];
+      const needle = rawValue.replace(/\s+/g, ' ').trim().toLowerCase();
+      const matches = group.subjects.filter(
+        (sub) =>
+          sub.code.toLowerCase() === needle ||
+          sub.name.replace(/\s+/g, ' ').trim().toLowerCase() === needle
+      );
+      if (matches.length === 0) {
+        return {
+          ok: false,
+          error: `${type} subject "${rawValue}" was not found in group "${group.electiveGroup}" for ${cls.name} (${semester})`,
+        };
+      }
+      if (matches.length > 1) {
+        return {
+          ok: false,
+          error: `${type} subject "${rawValue}" matches multiple subjects in "${group.electiveGroup}". Use the subject code`,
+        };
+      }
+      return { ok: true, subjectId: matches[0].id, electiveGroup: group.electiveGroup };
+    };
 
     return rawRows.map((raw, index) => {
       const rowNumber = index + 2;
@@ -117,6 +201,10 @@ export function AdminStudentsPage() {
       const className = String(raw.className ?? raw['Class Name'] ?? raw.Class ?? '').trim();
       const semester = String(raw.semester ?? raw.Semester ?? '').trim();
       const batchValue = String(raw.batch ?? raw.Batch ?? '').trim().toUpperCase();
+      const oeSubject = String(raw.oeSubject ?? raw['oe_subject'] ?? raw['OE Subject'] ?? '').trim();
+      const electiveSubject = String(
+        raw.electiveSubject ?? raw['elective_subject'] ?? raw['Elective Subject'] ?? ''
+      ).trim();
       const rawAtt =
         raw.attendancePercent ?? raw['Attendance %'] ?? raw.Attendance ?? raw.attendance;
       const attendancePercent = Number(rawAtt);
@@ -138,14 +226,48 @@ export function AdminStudentsPage() {
       }
 
       if (!name) rowErrors.push('Missing student name');
+      const matchedClass = className ? classByName.get(className.toLowerCase()) : undefined;
       if (!className) {
         rowErrors.push('Missing class name');
-      } else if (!classNames.has(className.toLowerCase())) {
+      } else if (!matchedClass) {
         rowErrors.push(`Unknown class "${className}"`);
       }
 
       if (!semester || !semester.toLowerCase().startsWith('semester')) {
         rowErrors.push('Invalid semester (expected e.g. "Semester III")');
+      } else if (matchedClass && !matchedClass.semesters.includes(semester)) {
+        rowErrors.push(`${semester} is not a semester of ${matchedClass.name}`);
+      } else if (matchedClass) {
+        const existingStu = rollNumber ? studentByRoll.get(rollNumber) : undefined;
+        const lockedForTarget = Boolean(
+          existingStu &&
+            existingStu.choicesLocked &&
+            existingStu.classId === matchedClass.id &&
+            existingStu.semester === semester
+        );
+
+        const checkLock = (groupName: string, subjectId: string) => {
+          if (!lockedForTarget || !existingStu) return;
+          const current = existingStu.electiveChoices?.find(
+            (c) => c.electiveGroup.toUpperCase() === groupName.toUpperCase()
+          );
+          if (current?.subjectId !== subjectId) {
+            rowErrors.push(
+              'Student has already submitted feedback for this form, so choices cannot be changed'
+            );
+          }
+        };
+
+        if (oeSubject) {
+          const oeRes = validateChoiceCell(matchedClass, semester, 'OE', oeSubject);
+          if (!oeRes.ok) rowErrors.push(oeRes.error);
+          else checkLock(oeRes.electiveGroup, oeRes.subjectId);
+        }
+        if (electiveSubject) {
+          const elRes = validateChoiceCell(matchedClass, semester, 'Elective', electiveSubject);
+          if (!elRes.ok) rowErrors.push(elRes.error);
+          else checkLock(elRes.electiveGroup, elRes.subjectId);
+        }
       }
       if (batchValue.length > 10) rowErrors.push('Batch can be at most 10 characters.');
 
@@ -165,6 +287,8 @@ export function AdminStudentsPage() {
         attendancePercent: Number.isNaN(attendancePercent)
           ? 0
           : Math.round(attendancePercent * 10) / 10,
+        ...(oeSubject ? { oeSubject } : {}),
+        ...(electiveSubject ? { electiveSubject } : {}),
         valid: rowErrors.length === 0,
         errors: rowErrors,
       };
@@ -220,6 +344,8 @@ export function AdminStudentsPage() {
         semester: 'Semester III',
         batch: 'B1',
         attendancePercent: 88,
+        oeSubject: '',
+        electiveSubject: '',
       },
       {
         rollNumber: '24CS011',
@@ -228,6 +354,8 @@ export function AdminStudentsPage() {
         semester: 'Semester III',
         batch: 'B2',
         attendancePercent: 71,
+        oeSubject: '',
+        electiveSubject: '',
       },
     ];
     const ws = XLSX.utils.json_to_sheet(sampleRows);
@@ -239,11 +367,11 @@ export function AdminStudentsPage() {
   function handleDownloadErrorReport() {
     if (!previewRows) return;
     const bad = previewRows.filter((r) => !r.valid);
-    const header = 'Row,Roll Number,Name,Class,Semester,Batch,Attendance %,Errors\n';
+    const header = 'Row,Roll Number,Name,Class,Semester,Batch,OE Subject,Elective Subject,Attendance %,Errors\n';
     const body = bad
       .map(
         (r) =>
-          `${r.rowNumber},"${r.rollNumber}","${r.name}","${r.className}","${r.semester}","${r.batch ?? ''}",${r.attendancePercent},"${r.errors.join('; ')}"`
+          `${r.rowNumber},"${r.rollNumber}","${r.name}","${r.className}","${r.semester}","${r.batch ?? ''}","${r.oeSubject ?? ''}","${r.electiveSubject ?? ''}",${r.attendancePercent},"${r.errors.join('; ')}"`
       )
       .join('\n');
     const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
@@ -306,6 +434,42 @@ export function AdminStudentsPage() {
     setCopied(true);
   }
 
+  function openEditChoices(student: Omit<StudentRecord, 'password'>) {
+    setChoiceError(null);
+    const initial: Record<string, string> = {};
+    for (const ch of student.electiveChoices ?? []) {
+      initial[ch.electiveGroup.toUpperCase()] = ch.subjectId;
+    }
+    setDraftChoices(initial);
+    setEditingStudent(student);
+  }
+
+  const editingStudentGroups = useMemo(() => {
+    if (!editingStudent) return [];
+    return electiveGroups.filter(
+      (g) => g.classId === editingStudent.classId && g.semester === editingStudent.semester
+    );
+  }, [electiveGroups, editingStudent]);
+
+  async function handleSaveChoices() {
+    if (!editingStudent) return;
+    setSavingChoices(true);
+    setChoiceError(null);
+    try {
+      const choices = editingStudentGroups.map((g) => ({
+        electiveGroup: g.electiveGroup,
+        subjectId: draftChoices[g.electiveGroup.toUpperCase()] || null,
+      }));
+      await api.saveStudentChoices(editingStudent.id, choices);
+      setEditingStudent(null);
+      await loadStudents();
+    } catch (err) {
+      setChoiceError(err instanceof Error ? err.message : 'Unable to save elective choices.');
+    } finally {
+      setSavingChoices(false);
+    }
+  }
+
   async function handleConfirmImport() {
     if (!previewRows) return;
     const validCount = previewRows.filter((r) => r.valid).length;
@@ -336,6 +500,38 @@ export function AdminStudentsPage() {
     }
   }
 
+  function handleStudentSaved(result: {
+    student: Omit<StudentRecord, 'password'>;
+    tempPassword?: string;
+  }) {
+    setStudentFormOpen(false);
+    setStudentFormTarget(null);
+    if (result.tempPassword) {
+      setCopied(false);
+      setResetCredential({
+        rollNumber: result.student.rollNumber,
+        name: result.student.name,
+        tempPassword: result.tempPassword,
+      });
+    }
+    void loadStudents();
+  }
+
+  function handlePromotionDone(result: StudentPromotionCommitPayload) {
+    setPromoteOpen(false);
+    const choiceNote =
+      result.targetChoiceGroups.length > 0
+        ? ` Record new choices for: ${result.targetChoiceGroups.join(', ')}.`
+        : '';
+    setPromotionNotice(
+      `Promoted ${result.promotedCount} student${result.promotedCount === 1 ? '' : 's'} from ` +
+        `${result.sourceClassName} (${result.sourceSemester}, ${result.sourceAcademicYear}) to ` +
+        `${result.targetClassName} (${result.targetSemester}, ${result.targetAcademicYear}). ` +
+        `Old history is archived and attendance is reset to 0%.${choiceNote}`
+    );
+    void loadStudents();
+  }
+
   const validPreviewCount = previewRows?.filter((r) => r.valid).length ?? 0;
   const invalidPreviewRows = previewRows?.filter((r) => !r.valid) ?? [];
 
@@ -344,7 +540,50 @@ export function AdminStudentsPage() {
       <LargePageHeader
         title="Students and attendance"
         subtitle="Upload semester attendance spreadsheets with row-level validation before importing."
+        actions={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="secondary"
+              onClick={() => setPromoteOpen(true)}
+              disabled={classes.length === 0}
+            >
+              <ArrowUpRight className="w-4 h-4" aria-hidden="true" />
+              <span>Promote students</span>
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setStudentFormTarget(null);
+                setStudentFormOpen(true);
+              }}
+              disabled={classes.length === 0}
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Add student</span>
+            </Button>
+          </div>
+        }
       />
+
+      {promotionNotice && (
+        <div
+          role="status"
+          className="rounded-[16px] bg-[#E8F5ED] px-4 py-3.5 text-[#17643A] text-[14px] flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{promotionNotice}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss promotion notice"
+            onClick={() => setPromotionNotice(null)}
+            className="text-[#17643A]/70 hover:text-[#17643A] cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Drag-and-drop Excel Upload Panel */}
       <Panel className="p-5 sm:p-6 space-y-5">
@@ -359,7 +598,7 @@ export function AdminStudentsPage() {
             </h2>
             <p className="text-[13px] text-[#101A2E]/65 mt-1 leading-relaxed">
               Required columns: rollNumber, name, className, semester, attendancePercent. Optional:
-              batch.
+              batch, oeSubject, electiveSubject (blank cells keep saved choices unchanged).
             </p>
           </div>
 
@@ -525,6 +764,7 @@ export function AdminStudentsPage() {
                     <th className="py-3 px-3.5">Class</th>
                     <th className="py-3 px-3.5">Semester</th>
                     <th className="py-3 px-3.5">Batch</th>
+                    <th className="py-3 px-3.5">OE / Elective</th>
                     <th className="py-3 px-3.5 text-right">Attendance</th>
                     <th className="py-3 px-3.5">Validation</th>
                   </tr>
@@ -546,6 +786,16 @@ export function AdminStudentsPage() {
                       <td className="py-2.5 px-3.5 text-[#101A2E]/75">{row.semester}</td>
                       <td className="py-2.5 px-3.5 tabular-nums text-[#101A2E]/70">
                         {row.batch ?? '—'}
+                      </td>
+                      <td className="py-2.5 px-3.5 text-[12px] text-[#101A2E]/75">
+                        {row.oeSubject || row.electiveSubject ? (
+                          <div className="space-y-0.5">
+                            {row.oeSubject && <p>OE: {row.oeSubject}</p>}
+                            {row.electiveSubject && <p>Elective: {row.electiveSubject}</p>}
+                          </div>
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="py-2.5 px-3.5 text-right tabular-nums font-semibold">
                         {row.attendancePercent}%
@@ -581,6 +831,30 @@ export function AdminStudentsPage() {
         )}
       </Panel>
 
+      {/* Missing elective choices notice */}
+      {!loading && !error && missingChoiceStudents.length > 0 && (
+        <div
+          role="status"
+          className="rounded-[16px] bg-[#FEF3F2] px-4 py-3.5 text-[#B42318] flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5 text-[14px]">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              <strong className="tabular-nums">{missingChoiceStudents.length}</strong> student
+              {missingChoiceStudents.length === 1 ? ' is' : 's are'} missing an elective or OE choice
+              and cannot submit feedback until recorded.
+            </span>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setChoiceFilter((cur) => (cur === 'MISSING' ? 'ALL' : 'MISSING'))}
+          >
+            {choiceFilter === 'MISSING' ? 'Show all students' : 'Show missing only'}
+          </Button>
+        </div>
+      )}
+
       {/* Filter Toolbar */}
       <Panel className="p-3.5 sm:p-4 flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
@@ -593,11 +867,11 @@ export function AdminStudentsPage() {
             aria-label="Search students by name or roll number"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by roll number or student name…"
+            placeholder="Search by roll number, name, or elective…"
             className="w-full min-h-[46px] pl-10 pr-3.5 rounded-[12px] bg-[#F4F7FA] border border-[#101A2E]/[0.1] text-[14px] text-[#101A2E] placeholder:text-[#101A2E]/45 focus:bg-white focus:border-[#0E6E78] focus:ring-3 focus:ring-[#0E6E78]/14 outline-none transition-all"
           />
         </div>
-        <div className="w-full sm:w-60 shrink-0">
+        <div className="w-full sm:w-52 shrink-0">
           <SelectField
             ariaLabel="Filter students by class"
             value={classFilter}
@@ -608,7 +882,7 @@ export function AdminStudentsPage() {
             ]}
           />
         </div>
-        <div className="w-full sm:w-44 shrink-0">
+        <div className="w-full sm:w-40 shrink-0">
           <SelectField
             ariaLabel="Filter students by batch"
             value={batchFilter}
@@ -617,6 +891,17 @@ export function AdminStudentsPage() {
               { value: 'ALL', label: 'All batches' },
               { value: 'NONE', label: 'No batch' },
               ...batches.map((b) => ({ value: b, label: `Batch ${b}` })),
+            ]}
+          />
+        </div>
+        <div className="w-full sm:w-48 shrink-0">
+          <SelectField
+            ariaLabel="Filter students by elective choice status"
+            value={choiceFilter}
+            onChange={(v) => setChoiceFilter(v as 'ALL' | 'MISSING')}
+            options={[
+              { value: 'ALL', label: 'All choices' },
+              { value: 'MISSING', label: `Missing choice (${missingChoiceStudents.length})` },
             ]}
           />
         </div>
@@ -643,6 +928,7 @@ export function AdminStudentsPage() {
             setSearch('');
             setClassFilter('ALL');
             setBatchFilter('ALL');
+            setChoiceFilter('ALL');
           }}
         />
       )}
@@ -658,14 +944,20 @@ export function AdminStudentsPage() {
                   <th className="py-3 px-4">Student name</th>
                   <th className="py-3 px-4">Class &amp; semester</th>
                   <th className="py-3 px-4">Batch</th>
+                  <th className="py-3 px-4">Choices</th>
                   <th className="py-3 px-4">Attendance</th>
                   <th className="py-3 px-4">Eligibility (75%)</th>
-                  <th className="py-3 px-5 text-right">Account</th>
+                  <th className="py-3 px-5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#101A2E]/[0.06]">
                 {filteredStudents.map((stu) => {
                   const eligible = stu.attendancePercent >= 75;
+                  const studentGroups = electiveGroups.filter(
+                    (g) => g.classId === stu.classId && g.semester === stu.semester
+                  );
+                  const missing = stu.missingElectiveGroups ?? [];
+                  const choices = stu.electiveChoices ?? [];
                   return (
                     <tr key={stu.id} className="hover:bg-[#F7F9FC] transition-colors">
                       <td className="py-3.5 px-5 font-semibold text-[#101A2E] tabular-nums whitespace-nowrap">
@@ -682,6 +974,26 @@ export function AdminStudentsPage() {
                         ) : (
                           <span className="text-[#101A2E]/40">—</span>
                         )}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-wrap gap-1 max-w-[220px]">
+                          {choices.map((c) => (
+                            <StatusPill
+                              key={`${c.electiveGroup}-${c.subjectId}`}
+                              tone={c.subjectType === 'OE' ? 'teal' : 'purple'}
+                            >
+                              {c.electiveGroup}: {c.subjectCode}
+                            </StatusPill>
+                          ))}
+                          {missing.map((g) => (
+                            <StatusPill key={`missing-${g}`} tone="red">
+                              Missing {g}
+                            </StatusPill>
+                          ))}
+                          {choices.length === 0 && missing.length === 0 && (
+                            <span className="text-[#101A2E]/40">—</span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-2.5 min-w-[120px]">
@@ -706,10 +1018,32 @@ export function AdminStudentsPage() {
                         </StatusPill>
                       </td>
                       <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-3">
-                          <span className="text-[12px] text-[#101A2E]/50">
-                            {stu.mustChangePassword ? 'First login pending' : 'Active'}
-                          </span>
+                        <div className="inline-flex items-center gap-2">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              setStudentFormTarget(stu);
+                              setStudentFormOpen(true);
+                            }}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Edit</span>
+                          </Button>
+                          {studentGroups.length > 0 && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => openEditChoices(stu)}
+                            >
+                              {stu.choicesLocked ? (
+                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                              ) : (
+                                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>Choices</span>
+                            </Button>
+                          )}
                           <Button
                             variant="secondary"
                             size="sm"
@@ -734,6 +1068,11 @@ export function AdminStudentsPage() {
           <div className="md:hidden divide-y divide-[#101A2E]/[0.06]">
             {filteredStudents.map((stu) => {
               const eligible = stu.attendancePercent >= 75;
+              const studentGroups = electiveGroups.filter(
+                (g) => g.classId === stu.classId && g.semester === stu.semester
+              );
+              const missing = stu.missingElectiveGroups ?? [];
+              const choices = stu.electiveChoices ?? [];
               return (
                 <div key={stu.id} className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-3">
@@ -749,6 +1088,23 @@ export function AdminStudentsPage() {
                       {eligible ? 'Eligible' : 'Below min'}
                     </StatusPill>
                   </div>
+                  {(choices.length > 0 || missing.length > 0) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {choices.map((c) => (
+                        <StatusPill
+                          key={`${c.electiveGroup}-${c.subjectId}`}
+                          tone={c.subjectType === 'OE' ? 'teal' : 'purple'}
+                        >
+                          {c.electiveGroup}: {c.subjectCode}
+                        </StatusPill>
+                      ))}
+                      {missing.map((g) => (
+                        <StatusPill key={`missing-${g}`} tone="red">
+                          Missing {g}
+                        </StatusPill>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex items-center gap-3">
                     <div className="flex-1 h-1.5 rounded-full bg-[#EDF1F6] overflow-hidden">
                       <div
@@ -763,10 +1119,32 @@ export function AdminStudentsPage() {
                     </span>
                     {stu.batch && <StatusPill tone="purple">{stu.batch}</StatusPill>}
                   </div>
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="text-[12px] text-[#101A2E]/50">
-                      {stu.mustChangePassword ? 'First login pending' : 'Active account'}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setStudentFormTarget(stu);
+                        setStudentFormOpen(true);
+                      }}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Edit</span>
+                    </Button>
+                    {studentGroups.length > 0 && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => openEditChoices(stu)}
+                      >
+                        {stu.choicesLocked ? (
+                          <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>Choices</span>
+                      </Button>
+                    )}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -843,6 +1221,107 @@ export function AdminStudentsPage() {
           </div>
         )}
       </Sheet>
+
+      {/* Edit Elective Choices Sheet */}
+      <Sheet
+        open={editingStudent !== null}
+        onClose={() => setEditingStudent(null)}
+        title="Elective and OE choices"
+        description={
+          editingStudent
+            ? `${editingStudent.name} (${editingStudent.rollNumber}) · ${editingStudent.className} · ${editingStudent.semester}`
+            : undefined
+        }
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setEditingStudent(null)}
+              disabled={savingChoices}
+            >
+              {editingStudent?.choicesLocked ? 'Close' : 'Cancel'}
+            </Button>
+            {!editingStudent?.choicesLocked && (
+              <Button
+                variant="primary"
+                onClick={handleSaveChoices}
+                loading={savingChoices}
+                loadingLabel="Saving…"
+              >
+                Save choices
+              </Button>
+            )}
+          </>
+        }
+      >
+        {editingStudent && (
+          <div className="space-y-4">
+            {editingStudent.choicesLocked && (
+              <div
+                role="status"
+                className="rounded-[12px] bg-[#F4F7FA] px-3.5 py-2.5 text-[13px] text-[#101A2E]/75 flex items-start gap-2"
+              >
+                <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  This student has already submitted feedback for this form, so their choices are
+                  locked and cannot be changed.
+                </span>
+              </div>
+            )}
+            {choiceError && (
+              <div
+                role="alert"
+                className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
+              >
+                {choiceError}
+              </div>
+            )}
+            {editingStudentGroups.map((group) => (
+              <SelectField
+                key={`${group.classId}-${group.semester}-${group.electiveGroup}`}
+                id={`choice-${group.electiveGroup}`}
+                label={`${group.electiveGroup} (${group.subjectType})`}
+                placeholder="No choice recorded"
+                disabled={Boolean(editingStudent.choicesLocked) || savingChoices}
+                value={draftChoices[group.electiveGroup.toUpperCase()] ?? ''}
+                onChange={(val) =>
+                  setDraftChoices((prev) => ({
+                    ...prev,
+                    [group.electiveGroup.toUpperCase()]: val,
+                  }))
+                }
+                options={[
+                  { value: '', label: 'Not recorded' },
+                  ...group.subjects.map((sub) => ({
+                    value: sub.id,
+                    label: `${sub.code} · ${sub.name}`,
+                  })),
+                ]}
+              />
+            ))}
+          </div>
+        )}
+      </Sheet>
+
+      <StudentFormSheet
+        open={studentFormOpen}
+        student={studentFormTarget}
+        classes={classes}
+        electiveGroups={electiveGroups}
+        onClose={() => {
+          setStudentFormOpen(false);
+          setStudentFormTarget(null);
+        }}
+        onSaved={handleStudentSaved}
+      />
+
+      <PromoteStudentsSheet
+        open={promoteOpen}
+        classes={classes}
+        onClose={() => setPromoteOpen(false)}
+        onPromoted={handlePromotionDone}
+      />
     </div>
   );
 }

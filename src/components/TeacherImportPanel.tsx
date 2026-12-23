@@ -44,6 +44,8 @@ function downloadRejectedExcel(rows: TeacherImportRowResult[], filename: string)
     className: sanitizeSpreadsheetCell(r.className),
     semester: sanitizeSpreadsheetCell(r.semester),
     subjectName: sanitizeSpreadsheetCell(r.subjectName),
+    subjectType: sanitizeSpreadsheetCell(r.subjectType),
+    electiveGroup: sanitizeSpreadsheetCell(r.electiveGroup ?? ''),
     teachingMode: sanitizeSpreadsheetCell(r.teachingMode),
     batch: sanitizeSpreadsheetCell(r.batch ?? ''),
     academicYear: sanitizeSpreadsheetCell(r.academicYear),
@@ -193,8 +195,9 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
           </h2>
           <p className="text-[13px] text-[#101A2E]/65 mt-1 leading-relaxed">
             One row per teacher, subject, and class. Required: teacherName, teacherDepartment,
-            className, semester, subjectName. Optional: teachingMode, batch, academicYear. Emails
-            are generated automatically for new teachers. No login accounts are created.
+            className, semester, subjectName. Optional: subjectType (Core, OE, Elective),
+            electiveGroup, teachingMode, batch, academicYear. Emails are generated automatically for
+            new teachers. No login accounts are created.
           </p>
         </div>
 
@@ -471,6 +474,11 @@ export function TeacherImportPanel({ onImported }: { onImported: () => Promise<v
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-medium text-[#101A2E]">{row.subjectName || '—'}</span>
                         {statusBadge(row.subjectStatus)}
+                        {row.subjectType && row.subjectType !== 'Core' && (
+                          <StatusPill tone={row.subjectType === 'OE' ? 'teal' : 'purple'}>
+                            {row.electiveGroup ? `${row.subjectType} · ${row.electiveGroup}` : row.subjectType}
+                          </StatusPill>
+                        )}
                       </div>
                     </td>
                     <td className="py-3 px-3.5 text-[12px]">

@@ -325,9 +325,20 @@ export function StudentDashboardPage() {
                               key={sub.assignmentId}
                               className="px-4 py-2.5 flex items-center justify-between gap-3 text-[13px]"
                             >
-                              <div className="min-w-0 truncate">
-                                <span className="font-semibold text-[#101A2E]">{sub.subjectName}</span>
-                                <span className="text-[#101A2E]/55"> · {sub.teacherName}</span>
+                              <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                                <span className="font-semibold text-[#101A2E] truncate">
+                                  {sub.subjectName}
+                                </span>
+                                {sub.subjectType !== 'Core' && (
+                                  <StatusPill tone={sub.subjectType === 'OE' ? 'teal' : 'purple'}>
+                                    {sub.electiveGroup
+                                      ? `${sub.subjectType} · ${sub.electiveGroup}`
+                                      : sub.subjectType}
+                                  </StatusPill>
+                                )}
+                                <span className="text-[#101A2E]/55 truncate">
+                                  · {sub.teacherName}
+                                </span>
                               </div>
                               <StatusPill tone="teal">{sub.teachingMode}</StatusPill>
                             </div>
@@ -415,27 +426,55 @@ export function StudentDashboardPage() {
                           </span>
                         </div>
                       )}
+                      {data.feedbackState === 'open' && (data.missingElectiveGroups?.length ?? 0) > 0 && (
+                        <div
+                          role="alert"
+                          className="rounded-[16px] bg-[#FEF3F2] p-4 text-[#B42318] text-[14px] space-y-1"
+                        >
+                          <p className="font-semibold">Elective choice not recorded</p>
+                          <p className="leading-relaxed text-[#B42318]/90">
+                            Your subject choice has not been recorded for:{' '}
+                            <strong>{data.missingElectiveGroups.join(', ')}</strong>. You cannot
+                            submit feedback until your administrator records it.
+                          </p>
+                        </div>
+                      )}
                     </div>
 
                     <div className="pt-5 border-t border-[#101A2E]/[0.06] flex flex-wrap items-center justify-between gap-3">
                       {data.feedbackState === 'open' ? (
-                        <>
-                          <span className="text-[13px] text-[#101A2E]/55">
-                            {existingDraft
-                              ? `Updated ${new Date(existingDraft.updatedAt).toLocaleTimeString([], {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}`
-                              : `Opens ${data.form.openDate} · anonymous`}
-                          </span>
-                          <Link
-                            to="/feedback"
-                            className="min-h-[46px] px-6 rounded-[12px] bg-[#0E6E78] hover:bg-[#0A565E] active:scale-[0.97] text-white text-[14px] font-semibold transition-all inline-flex items-center gap-2 whitespace-nowrap shadow-[0_8px_20px_-8px_rgba(14,110,120,0.65)]"
-                          >
-                            <span>{existingDraft ? 'Continue draft' : 'Start evaluation'}</span>
-                            <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                          </Link>
-                        </>
+                        (data.missingElectiveGroups?.length ?? 0) > 0 ? (
+                          <>
+                            <span className="text-[13px] text-[#B42318]">
+                              Waiting for admin to record your choice
+                            </span>
+                            <button
+                              type="button"
+                              disabled
+                              className="min-h-[44px] px-5 rounded-[12px] bg-[#EDF1F6] text-[#101A2E]/45 text-[14px] font-medium cursor-not-allowed whitespace-nowrap"
+                            >
+                              Locked (missing choice)
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-[13px] text-[#101A2E]/55">
+                              {existingDraft
+                                ? `Updated ${new Date(existingDraft.updatedAt).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}`
+                                : `Opens ${data.form.openDate} · anonymous`}
+                            </span>
+                            <Link
+                              to="/feedback"
+                              className="min-h-[46px] px-6 rounded-[12px] bg-[#0E6E78] hover:bg-[#0A565E] active:scale-[0.97] text-white text-[14px] font-semibold transition-all inline-flex items-center gap-2 whitespace-nowrap shadow-[0_8px_20px_-8px_rgba(14,110,120,0.65)]"
+                            >
+                              <span>{existingDraft ? 'Continue draft' : 'Start evaluation'}</span>
+                              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                            </Link>
+                          </>
+                        )
                       ) : (
                         <button
                           type="button"

@@ -1,7 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, ChevronRight, Plus, Trash2 } from 'lucide-react';
+import { Edit3, AlertCircle, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
-import { CLASS_LEVELS, type AcademicClass, type ClassLevel, type Subject } from '../../types';
+import {
+  CLASS_LEVELS,
+  SUBJECT_TYPES,
+  type AcademicClass,
+  type ClassLevel,
+  type Subject,
+  type SubjectType,
+} from '../../types';
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
 import {
   Button,
@@ -46,8 +53,17 @@ export function AdminClassesPage() {
   const [subName, setSubName] = useState('');
   const [subSemester, setSubSemester] = useState('Semester I');
   const [subCredits, setSubCredits] = useState('4');
+  const [subType, setSubType] = useState<SubjectType>('Core');
+  const [subGroup, setSubGroup] = useState('');
   const [savingSubject, setSavingSubject] = useState(false);
   const [subjectModalError, setSubjectModalError] = useState<string | null>(null);
+
+  // Edit subject type/group sheet state
+  const [editingSubject, setEditingSubject] = useState<Subject | null>(null);
+  const [editSubType, setEditSubType] = useState<SubjectType>('Core');
+  const [editSubGroup, setEditSubGroup] = useState('');
+  const [savingEditSubject, setSavingEditSubject] = useState(false);
+  const [editSubjectError, setEditSubjectError] = useState<string | null>(null);
 
   // Confirm delete state
   const [confirmDelete, setConfirmDelete] = useState<
@@ -115,6 +131,11 @@ export function AdminClassesPage() {
       setSubjectModalError('Enter subject code and subject name.');
       return;
     }
+    const cleanGroup = subType === 'Core' ? null : subGroup.trim() || null;
+    if (subType === 'Elective' && !cleanGroup) {
+      setSubjectModalError('Elective subjects must have a choice group.');
+      return;
+    }
     setSavingSubject(true);
     try {
       await api.createSubject({
@@ -123,15 +144,50 @@ export function AdminClassesPage() {
         name: subName.trim(),
         semester: subSemester,
         credits: Number(subCredits) || 4,
+        subjectType: subType,
+        electiveGroup: cleanGroup,
       });
       setSubCode('');
       setSubName('');
+      setSubType('Core');
+      setSubGroup('');
       setShowAddSubject(false);
       await loadData();
     } catch (err) {
       setSubjectModalError(err instanceof Error ? err.message : 'Failed to add subject.');
     } finally {
       setSavingSubject(false);
+    }
+  }
+
+  function openEditSubject(sub: Subject) {
+    setEditSubjectError(null);
+    setEditingSubject(sub);
+    setEditSubType(sub.subjectType);
+    setEditSubGroup(sub.electiveGroup ?? '');
+  }
+
+  async function handleSaveEditSubject(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingSubject) return;
+    setEditSubjectError(null);
+    const cleanGroup = editSubType === 'Core' ? null : editSubGroup.trim() || null;
+    if (editSubType === 'Elective' && !cleanGroup) {
+      setEditSubjectError('Elective subjects must have a choice group.');
+      return;
+    }
+    setSavingEditSubject(true);
+    try {
+      await api.updateSubject(editingSubject.id, {
+        subjectType: editSubType,
+        electiveGroup: cleanGroup,
+      });
+      setEditingSubject(null);
+      await loadData();
+    } catch (err) {
+      setEditSubjectError(err instanceof Error ? err.message : 'Failed to update subject.');
+    } finally {
+      setSavingEditSubject(false);
     }
   }
 
@@ -297,9 +353,10 @@ export function AdminClassesPage() {
                           <tr>
                             <th className="py-3 px-5">Code</th>
                             <th className="py-3 px-4">Subject title</th>
+                            <th className="py-3 px-4">Type</th>
                             <th className="py-3 px-4">Semester</th>
                             <th className="py-3 px-4 text-right">Credits</th>
-                            <th className="py-3 px-5 text-right">Action</th>
+                            <th className="py-3 px-5 text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#101A2E]/[0.06]">
@@ -312,20 +369,50 @@ export function AdminClassesPage() {
                                 {sub.name}
                               </td>
                               <td className="py-3.5 px-4">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <StatusPill
+                                    tone={
+                                      sub.subjectType === 'OE'
+                                        ? 'teal'
+                                        : sub.subjectType === 'Elective'
+                                        ? 'purple'
+                                        : 'neutral'
+                                    }
+                                  >
+                                    {sub.subjectType}
+                                  </StatusPill>
+                                  {sub.electiveGroup && (
+                                    <span className="text-[12px] text-[#101A2E]/60">
+                                      {sub.electiveGroup}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-4">
                                 <StatusPill tone="neutral">{sub.semester}</StatusPill>
                               </td>
                               <td className="py-3.5 px-4 text-right tabular-nums text-[#101A2E]/75">
                                 {sub.credits}
                               </td>
-                              <td className="py-3.5 px-5 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDelete({ type: 'subject', item: sub })}
-                                  aria-label={`Remove ${sub.name}`}
-                                  className="min-h-[40px] min-w-[40px] rounded-full inline-flex items-center justify-center text-[#101A2E]/45 hover:text-[#B42318] hover:bg-[#FEF3F2] transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
+                              <td className="py-3.5 px-5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditSubject(sub)}
+                                    aria-label={`Edit type for ${sub.name}`}
+                                    className="min-h-[40px] min-w-[40px] rounded-full inline-flex items-center justify-center text-[#101A2E]/50 hover:text-[#0E6E78] hover:bg-[#E4F1F2] transition-colors cursor-pointer"
+                                  >
+                                    <Edit3 className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDelete({ type: 'subject', item: sub })}
+                                    aria-label={`Remove ${sub.name}`}
+                                    className="min-h-[40px] min-w-[40px] rounded-full inline-flex items-center justify-center text-[#101A2E]/45 hover:text-[#B42318] hover:bg-[#FEF3F2] transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -337,22 +424,47 @@ export function AdminClassesPage() {
                     <div className="sm:hidden divide-y divide-[#101A2E]/[0.06]">
                       {classSubjects.map((sub) => (
                         <div key={sub.id} className="p-4 flex items-center justify-between gap-3">
-                          <div className="min-w-0">
+                          <div className="min-w-0 space-y-1">
                             <p className="text-[15px] font-semibold text-[#101A2E] truncate">
                               {sub.name}
                             </p>
-                            <p className="text-[12px] text-[#101A2E]/60 mt-0.5 tabular-nums">
+                            <p className="text-[12px] text-[#101A2E]/60 tabular-nums">
                               {sub.code} · {sub.semester} · {sub.credits} credits
                             </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusPill
+                                tone={
+                                  sub.subjectType === 'OE'
+                                    ? 'teal'
+                                    : sub.subjectType === 'Elective'
+                                    ? 'purple'
+                                    : 'neutral'
+                                }
+                              >
+                                {sub.electiveGroup
+                                  ? `${sub.subjectType} · ${sub.electiveGroup}`
+                                  : sub.subjectType}
+                              </StatusPill>
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDelete({ type: 'subject', item: sub })}
-                            aria-label={`Remove ${sub.name}`}
-                            className="min-h-[44px] min-w-[44px] rounded-full inline-flex items-center justify-center text-[#101A2E]/45 hover:text-[#B42318] hover:bg-[#FEF3F2] shrink-0 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openEditSubject(sub)}
+                              aria-label={`Edit type for ${sub.name}`}
+                              className="min-h-[44px] min-w-[44px] rounded-full inline-flex items-center justify-center text-[#101A2E]/50 hover:text-[#0E6E78] hover:bg-[#E4F1F2] cursor-pointer"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDelete({ type: 'subject', item: sub })}
+                              aria-label={`Remove ${sub.name}`}
+                              className="min-h-[44px] min-w-[44px] rounded-full inline-flex items-center justify-center text-[#101A2E]/45 hover:text-[#B42318] hover:bg-[#FEF3F2] cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -487,6 +599,104 @@ export function AdminClassesPage() {
               onChange={(e) => setSubCredits(e.target.value)}
             />
           </div>
+          <SelectField
+            id="sub-type"
+            label="Subject type"
+            value={subType}
+            onChange={(val) => {
+              const next = val as SubjectType;
+              setSubType(next);
+              if (next === 'Core') setSubGroup('');
+            }}
+            options={SUBJECT_TYPES.map((t) => ({
+              value: t,
+              label: t,
+              description:
+                t === 'Core'
+                  ? 'Compulsory for every student'
+                  : t === 'OE'
+                  ? 'Open elective (group optional)'
+                  : 'Requires a choice group',
+            }))}
+          />
+          {subType !== 'Core' && (
+            <FloatingField
+              id="sub-group"
+              label={subType === 'Elective' ? 'Choice group' : 'Choice group (optional)'}
+              hint={
+                subType === 'Elective'
+                  ? 'Required. Example: Elective-1'
+                  : 'Leave blank if compulsory OE, or enter e.g. OE-1'
+              }
+              value={subGroup}
+              onChange={(e) => setSubGroup(e.target.value)}
+              maxLength={50}
+              required={subType === 'Elective'}
+            />
+          )}
+        </form>
+      </Sheet>
+
+      {/* Edit Subject Type Sheet */}
+      <Sheet
+        open={editingSubject !== null}
+        onClose={() => setEditingSubject(null)}
+        title="Edit subject type"
+        description={editingSubject ? `${editingSubject.code} · ${editingSubject.name}` : undefined}
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              onClick={() => setEditingSubject(null)}
+              disabled={savingEditSubject}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="edit-subject-form"
+              variant="primary"
+              loading={savingEditSubject}
+              loadingLabel="Saving…"
+            >
+              Save changes
+            </Button>
+          </>
+        }
+      >
+        <form id="edit-subject-form" onSubmit={handleSaveEditSubject} className="space-y-4">
+          {editSubjectError && (
+            <div role="alert" className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]">
+              {editSubjectError}
+            </div>
+          )}
+          <SelectField
+            id="edit-sub-type"
+            label="Subject type"
+            value={editSubType}
+            onChange={(val) => {
+              const next = val as SubjectType;
+              setEditSubType(next);
+              if (next === 'Core') setEditSubGroup('');
+            }}
+            options={SUBJECT_TYPES.map((t) => ({ value: t, label: t }))}
+          />
+          {editSubType !== 'Core' && (
+            <FloatingField
+              id="edit-sub-group"
+              label={editSubType === 'Elective' ? 'Choice group' : 'Choice group (optional)'}
+              hint={
+                editSubType === 'Elective'
+                  ? 'Required. Example: Elective-1'
+                  : 'Leave blank if compulsory OE, or enter e.g. OE-1'
+              }
+              value={editSubGroup}
+              onChange={(e) => setEditSubGroup(e.target.value)}
+              maxLength={50}
+              required={editSubType === 'Elective'}
+            />
+          )}
         </form>
       </Sheet>
 

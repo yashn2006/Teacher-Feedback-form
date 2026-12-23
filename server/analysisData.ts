@@ -1,6 +1,6 @@
 import { MIN_RESPONSES_TO_SHOW, publishCount } from '../shared/analysisPrivacy';
 import { RATING_SCALE } from '../src/types';
-import type { AnalysisComment, ClassLevel, RatingDistributionItem, TeacherAnalysisFilters, TeachingMode } from '../src/types';
+import type { AnalysisComment, ClassLevel, RatingDistributionItem, SubjectType, TeacherAnalysisFilters, TeachingMode } from '../src/types';
 import type { AdminSessionRow } from './auth';
 import { db } from './db';
 import { round1 } from './queries';
@@ -29,6 +29,8 @@ export interface AnalysisRow {
   course: string;
   subject_code: string;
   subject_name: string;
+  subject_type: SubjectType;
+  elective_group: string | null;
   academic_year: string;
   semester: string;
   in_selected_period: boolean;
@@ -74,13 +76,47 @@ export async function loadAnalysisRows(
   const scope = rowFilter(user);
   const { rows } = await db.query<AnalysisRow>(
     `select a.id as assignment_id, f.id as form_id, t.id as teacher_id, t.name as teacher_name, t.department,
-            c.id as class_id, c.name as class_name, c.level, c.course, s.code as subject_code, s.name as subject_name,
+            c.id as class_id, c.name as class_name, c.level, c.course,
+            s.code as subject_code, s.name as subject_name, s.subject_type, s.elective_group,
             f.academic_year, f.semester, (${periodFilterSql}) as in_selected_period,
             a.batch, a.teaching_mode, participation.response_count,
             case when t.id = $7::uuid and participation.response_count >= $8 and (${periodFilterSql}) then (
-              select count(*)::int from students st
-               where st.class_id = c.id and st.semester = f.semester
-                 and st.attendance_percent >= f.min_attendance and (a.batch is null or st.batch = a.batch)
+              select count(*)::int from (
+                select st.id as student_id
+                  from students st
+                 where st.class_id = c.id
+                   and st.semester = f.semester
+                   and coalesce(st.academic_year, f.academic_year) = f.academic_year
+                   and st.attendance_percent >= f.min_attendance
+                   and (a.batch is null or st.batch = a.batch)
+                   and not exists (
+                     select 1 from student_enrollments e
+                      where e.student_id = st.id
+                        and e.academic_year = f.academic_year
+                        and e.class_id = c.id
+                        and e.semester = f.semester
+                        and e.status = 'promoted'
+                   )
+                union
+                select e.student_id
+                  from student_enrollments e
+                 where e.academic_year = f.academic_year
+                   and e.class_id = c.id
+                   and e.semester = f.semester
+                   and e.status = 'promoted'
+                   and e.attendance_percent >= f.min_attendance
+                   and (a.batch is null or e.batch = a.batch)
+              ) elig
+               where (
+                 s.elective_group is null
+                 or exists (
+                   select 1 from student_subject_choices ssc
+                    where ssc.student_id = elig.student_id
+                      and ssc.class_id = c.id
+                      and ssc.semester = f.semester
+                      and ssc.subject_id = s.id
+                 )
+               )
             ) end as eligible_count,
             coalesce(ratings.questions, '[]'::json) as questions
        from forms f

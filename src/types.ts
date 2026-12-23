@@ -12,6 +12,30 @@ export type AdminRole = 'admin' | 'hod' | 'teacher';
 export const TEACHING_MODES = ['Lecture', 'Practical', 'Lecture + Practical'] as const;
 export type TeachingMode = (typeof TEACHING_MODES)[number];
 
+export const SUBJECT_TYPES = ['Core', 'OE', 'Elective'] as const;
+export type SubjectType = (typeof SUBJECT_TYPES)[number];
+
+export interface StudentElectiveChoice {
+  electiveGroup: string;
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  subjectType: SubjectType;
+}
+
+export interface ActiveElectiveGroup {
+  classId: string;
+  semester: string;
+  electiveGroup: string;
+  subjectType: SubjectType;
+  subjects: Array<{
+    id: string;
+    code: string;
+    name: string;
+    subjectType: SubjectType;
+  }>;
+}
+
 export interface AcademicClass {
   id: string;
   name: string;
@@ -28,6 +52,8 @@ export interface Subject {
   classId: string;
   semester: string;
   credits: number;
+  subjectType: SubjectType;
+  electiveGroup: string | null;
 }
 
 export interface Teacher {
@@ -55,6 +81,22 @@ export interface TeachingAssignment {
   teachingMode: TeachingMode;
 }
 
+export interface StudentEnrollmentHistoryItem {
+  academicYear: string;
+  classId: string;
+  className: string;
+  semester: string;
+  batch: string | null;
+  attendancePercent: number;
+  attendedClasses: number;
+  totalClasses: number;
+  status: 'active' | 'promoted';
+  promotedAt: string | null;
+  promotedToClassName: string | null;
+  promotedToSemester: string | null;
+  promotedToAcademicYear: string | null;
+}
+
 export interface StudentRecord {
   id: string;
   rollNumber: string;
@@ -64,6 +106,7 @@ export interface StudentRecord {
   course: string;
   level: ClassLevel;
   semester: string;
+  academicYear?: string | null;
   batch: string | null;
   attendancePercent: number;
   attendedClasses: number;
@@ -72,6 +115,10 @@ export interface StudentRecord {
   password: string;
   submittedFormIds: string[];
   submissionRecords?: Record<string, { submittedAt: string; referenceId: string }>;
+  electiveChoices?: StudentElectiveChoice[];
+  missingElectiveGroups?: string[];
+  choicesLocked?: boolean;
+  pastEnrollments?: StudentEnrollmentHistoryItem[];
 }
 
 export interface EvaluationQuestion {
@@ -126,6 +173,8 @@ export interface SubjectTeacherPair {
   subjectId: string;
   subjectCode: string;
   subjectName: string;
+  subjectType: SubjectType;
+  electiveGroup: string | null;
   teacherId: string;
   teacherName: string;
   teacherDesignation: string;
@@ -139,6 +188,7 @@ export interface StudentDashboardPayload {
   form: EvaluationForm | null;
   feedbackState: FeedbackState;
   subjects: SubjectTeacherPair[];
+  missingElectiveGroups: string[];
   submissionRecord?: { submittedAt: string; referenceId: string };
 }
 
@@ -227,6 +277,8 @@ interface TeacherReportRowDetails {
   course: string;
   subjectCode: string;
   subjectName: string;
+  subjectType: SubjectType;
+  electiveGroup: string | null;
   academicYear: string;
   semester: string;
   batch: string | null;
@@ -316,6 +368,8 @@ export interface TeacherAnalysisItem {
   department: string;
   subjectCode: string;
   subjectName: string;
+  subjectType: SubjectType;
+  electiveGroup: string | null;
   teachingMode: TeachingMode;
   className: string;
   level: ClassLevel;
@@ -384,8 +438,57 @@ export interface StudentImportRow {
   attendancePercent: number;
   attendedClasses?: number;
   totalClasses?: number;
+  oeSubject?: string;
+  electiveSubject?: string;
   valid: boolean;
   errors: string[];
+}
+
+export interface StudentPromotionPreviewRow {
+  id: string;
+  rollNumber: string;
+  name: string;
+  batch: string | null;
+  attendancePercent: number;
+  academicYear: string;
+  choicesCount: number;
+  submissionsCount: number;
+  eligible: boolean;
+  flags: string[];
+  defaultSelected: boolean;
+}
+
+export interface StudentPromotionPreviewPayload {
+  promotionType: 'semester' | 'year';
+  sourceClassId: string;
+  sourceClassName: string;
+  sourceLevel: ClassLevel;
+  sourceSemester: string;
+  sourceAcademicYear: string;
+  targetClassId: string;
+  targetClassName: string;
+  targetLevel: ClassLevel;
+  targetSemester: string;
+  targetAcademicYear: string;
+  keepBatchDefault: boolean;
+  isFinalYear: boolean;
+  blockedReason: string | null;
+  warnings: string[];
+  targetChoiceGroups: string[];
+  students: StudentPromotionPreviewRow[];
+}
+
+export interface StudentPromotionCommitPayload {
+  promotionId: string;
+  promotionType: 'semester' | 'year';
+  promotedCount: number;
+  sourceClassName: string;
+  sourceSemester: string;
+  sourceAcademicYear: string;
+  targetClassName: string;
+  targetSemester: string;
+  targetAcademicYear: string;
+  targetChoiceGroups: string[];
 }
 
 export interface TeacherImportRowInput {
@@ -395,6 +498,8 @@ export interface TeacherImportRowInput {
   className: string;
   semester: string;
   subjectName: string;
+  subjectType?: string;
+  electiveGroup?: string;
   teachingMode: string;
   batch: string;
   academicYear: string;
@@ -410,6 +515,8 @@ export interface TeacherImportRowResult {
   className: string;
   semester: string;
   subjectName: string;
+  subjectType: string;
+  electiveGroup: string | null;
   teachingMode: string;
   batch: string | null;
   academicYear: string;

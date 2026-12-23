@@ -104,9 +104,18 @@ function ClassResults({ rows }: { rows: TeacherReportRow[] }) {
                 </th>
                 <td className="px-3.5 py-3">
                   <span className="font-medium">{row.subjectName}</span>
-                  <span className="mt-0.5 block text-[11px] text-[#101A2E]/50 tabular-nums">
-                    {row.subjectCode}
-                  </span>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[#101A2E]/50 tabular-nums">
+                      {row.subjectCode}
+                    </span>
+                    {row.subjectType !== 'Core' && (
+                      <StatusPill tone={row.subjectType === 'OE' ? 'teal' : 'purple'}>
+                        {row.electiveGroup
+                          ? `${row.subjectType} · ${row.electiveGroup}`
+                          : row.subjectType}
+                      </StatusPill>
+                    )}
+                  </div>
                 </td>
                 <td className="px-3.5 py-3">
                   <span>{row.semester}</span>

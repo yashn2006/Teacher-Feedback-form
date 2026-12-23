@@ -2,14 +2,17 @@ import { z } from 'zod';
 import {
   currentAcademicYear,
   DEFAULT_SUBJECT_CREDITS,
+  DEFAULT_SUBJECT_TYPE,
   DEFAULT_TEACHER_DESIGNATION,
   generateSubjectCode,
   generateTeacherEmail,
   LEVEL_SEMESTERS,
   normalizeBatch,
+  normalizeElectiveGroup,
   normalizeEmail,
   normalizeKey,
   normalizeSemester,
+  normalizeSubjectType,
   normalizeTeachingMode,
   normalizeWhitespace,
   parseClassName,
@@ -18,6 +21,7 @@ import {
 } from '../shared/teacherImport';
 import type {
   ClassLevel,
+  SubjectType,
   TeacherImportCommitPayload,
   TeacherImportEntityStatus,
   TeacherImportPreviewPayload,
@@ -62,6 +66,8 @@ interface DbSubject {
   class_id: string;
   semester: string;
   credits: number;
+  subject_type: SubjectType;
+  elective_group: string | null;
 }
 
 interface DbAssignment {
@@ -108,6 +114,8 @@ interface PlannedSubject {
   name: string;
   semester: string;
   credits: number;
+  subjectType: SubjectType;
+  electiveGroup: string | null;
 }
 
 interface PlannedAssignment {
@@ -127,6 +135,9 @@ interface RawParsedRow {
   className: string;
   semester: string;
   subjectName: string;
+  subjectType: SubjectType | null;
+  rawSubjectType: string;
+  electiveGroup: string | null;
   teachingMode: TeachingMode | null;
   rawTeachingMode: string;
   batch: string | null;
@@ -196,7 +207,7 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
   const [teachersRes, classesRes, subjectsRes, assignmentsRes, formsRes] = await Promise.all([
     q.query(`select id, employee_code, name, department, designation, email, active from teachers`),
     q.query(`select id, name, level, course, division, semesters from classes`),
-    q.query(`select id, code, name, class_id, semester, credits from subjects`),
+    q.query(`select id, code, name, class_id, semester, credits, subject_type, elective_group from subjects`),
     q.query(`select id, subject_id, teacher_id, academic_year, batch, teaching_mode from assignments`),
     q.query(
       `select f.id, f.class_id, f.semester, f.academic_year, f.status,
@@ -262,6 +273,9 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     const rawSemester = normalizeWhitespace(fieldString(raw, 'semester'));
     const semester = rawSemester ? normalizeSemester(rawSemester) : '';
     const subjectName = normalizeWhitespace(fieldString(raw, 'subjectName'));
+    const rawSubjectType = normalizeWhitespace(fieldString(raw, 'subjectType'));
+    const subjectType = normalizeSubjectType(rawSubjectType);
+    const electiveGroup = normalizeElectiveGroup(fieldString(raw, 'electiveGroup'));
     const rawTeachingMode = normalizeWhitespace(fieldString(raw, 'teachingMode'));
     const teachingMode = normalizeTeachingMode(rawTeachingMode);
     const rawBatch = normalizeWhitespace(fieldString(raw, 'batch'));
@@ -287,6 +301,20 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     if (!subjectName || subjectName.length < 2) errors.push('Subject name is required (at least 2 characters).');
     else if (subjectName.length > 150) errors.push('Subject name can be at most 150 characters.');
 
+    if (!subjectType) {
+      errors.push(`Invalid subject type "${rawSubjectType}" (expected Core, OE, or Elective).`);
+    } else {
+      if (electiveGroup && electiveGroup.length > 50) {
+        errors.push('Elective group can be at most 50 characters.');
+      }
+      if (subjectType === 'Core' && electiveGroup !== null) {
+        errors.push('Core subjects cannot have a choice group.');
+      }
+      if (subjectType === 'Elective' && electiveGroup === null) {
+        errors.push('Elective subjects must have a choice group.');
+      }
+    }
+
     if (!teachingMode) {
       errors.push(`Invalid teaching mode "${rawTeachingMode}" (expected Lecture, Practical, or Lecture + Practical).`);
     }
@@ -305,6 +333,9 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       className,
       semester,
       subjectName,
+      subjectType,
+      rawSubjectType,
+      electiveGroup,
       teachingMode,
       rawTeachingMode,
       batch,
@@ -488,6 +519,25 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       row.subjectKey = `db:${existing.id}`;
       row.subjectStatus = 'existing';
       seenSubjectKeys.set(row.subjectKey, 'existing');
+      const fileSpecified = row.rawSubjectType !== '' || row.electiveGroup !== null;
+      if (fileSpecified) {
+        const typeDiff = row.subjectType !== existing.subject_type;
+        const groupDiff =
+          (row.electiveGroup ?? '').toUpperCase() !== (existing.elective_group ?? '').toUpperCase();
+        if (typeDiff || groupDiff) {
+          const existingLabel = existing.elective_group
+            ? `${existing.subject_type} (${existing.elective_group})`
+            : existing.subject_type;
+          const fileLabel = row.electiveGroup
+            ? `${row.subjectType} (${row.electiveGroup})`
+            : row.subjectType;
+          row.warnings.push(
+            `Existing subject kept unchanged (${existingLabel}; file had ${fileLabel}).`
+          );
+        }
+      }
+      row.subjectType = existing.subject_type;
+      row.electiveGroup = existing.elective_group;
       continue;
     }
 
@@ -495,6 +545,17 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
     if (plannedByName) {
       row.subjectKey = plannedByName.key;
       row.subjectStatus = 'create';
+      if (
+        plannedByName.subjectType !== (row.subjectType ?? DEFAULT_SUBJECT_TYPE) ||
+        (plannedByName.electiveGroup ?? '').toUpperCase() !== (row.electiveGroup ?? '').toUpperCase()
+      ) {
+        const keptLabel = plannedByName.electiveGroup
+          ? `${plannedByName.subjectType} (${plannedByName.electiveGroup})`
+          : plannedByName.subjectType;
+        row.warnings.push(`Subject type/group kept from earlier row in file (${keptLabel}).`);
+      }
+      row.subjectType = plannedByName.subjectType;
+      row.electiveGroup = plannedByName.electiveGroup;
       continue;
     }
 
@@ -515,6 +576,8 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       name: row.subjectName,
       semester: row.semester,
       credits: DEFAULT_SUBJECT_CREDITS,
+      subjectType: row.subjectType ?? DEFAULT_SUBJECT_TYPE,
+      electiveGroup: row.electiveGroup,
     };
     plannedSubjects.set(key, created);
     plannedSubjectsByClassSemName.set(nameLookupKey, created);
@@ -590,6 +653,8 @@ async function planTeacherImport(q: Queryable, rawRows: Array<Record<string, unk
       className: row.className,
       semester: row.semester,
       subjectName: row.subjectName,
+      subjectType: row.subjectType ?? row.rawSubjectType,
+      electiveGroup: row.electiveGroup,
       teachingMode: row.teachingMode ?? row.rawTeachingMode,
       batch: row.batch,
       academicYear: row.academicYear,
@@ -718,10 +783,10 @@ export async function commitTeacherImport(
     // 3. Insert new subjects
     for (const s of plan.newSubjects) {
       const inserted = await client.query<{ id: string }>(
-        `insert into subjects (code, name, class_id, semester, credits)
-         values ($1, $2, $3, $4, $5)
+        `insert into subjects (code, name, class_id, semester, credits, subject_type, elective_group)
+         values ($1, $2, $3, $4, $5, $6, $7)
          returning id`,
-        [s.code, s.name, resolveClassId(s.classKey), s.semester, s.credits]
+        [s.code, s.name, resolveClassId(s.classKey), s.semester, s.credits, s.subjectType, s.electiveGroup]
       );
       subjectIds.set(s.key, inserted.rows[0].id);
       createdSubjects += 1;

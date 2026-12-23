@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { requireActiveStudent } from '../auth';
 import { db } from '../db';
 import { asyncHandler, HttpError, idParam } from '../errors';
-import { expectedAssignments, loadForms, loadStudents, toIso } from '../queries';
+import { loadForms, loadStudents, resolveStudentAssignments, toIso } from '../queries';
 
 export const studentRouter = Router();
 
@@ -46,11 +46,18 @@ studentRouter.get(
       }
     }
 
-    const subjects = form
-      ? await expectedAssignments(student.classId, student.semester, form.academicYear, student.batch)
-      : [];
+    const resolved = form
+      ? await resolveStudentAssignments(student.id, student.classId, student.semester, form.academicYear, student.batch)
+      : { subjects: [], missingElectiveGroups: [] };
 
-    const payload: StudentDashboardPayload = { student, form, feedbackState, subjects, submissionRecord };
+    const payload: StudentDashboardPayload = {
+      student,
+      form,
+      feedbackState,
+      subjects: resolved.subjects,
+      missingElectiveGroups: resolved.missingElectiveGroups,
+      submissionRecord,
+    };
     res.json(payload);
   })
 );
@@ -109,14 +116,22 @@ studentRouter.post(
         );
       }
 
-      // The answers must cover exactly the teachers on this student's form.
-      const expected = await expectedAssignments(
+      // The answers must cover exactly the compulsory + chosen teachers on this student's form.
+      const { subjects: expected, missingElectiveGroups } = await resolveStudentAssignments(
+        student.id,
         form.classId,
         form.semester,
         form.academicYear,
         student.batch,
         client
       );
+      if (missingElectiveGroups.length > 0) {
+        throw new HttpError(
+          422,
+          `Your elective choice has not been recorded for: ${missingElectiveGroups.join(', ')}. Contact your administrator before submitting feedback.`,
+          'MISSING_ELECTIVE_CHOICE'
+        );
+      }
       const byKey = new Map(expected.map((e) => [`${e.subjectId}:${e.teacherId}`, e]));
       if (entries.length !== expected.length) {
         throw new HttpError(422, 'Please complete the feedback for every teacher on the form.');

@@ -159,14 +159,15 @@ export function downloadTeacherReportPdf(report: TeacherReportPayload, includeCo
     },
     {
       name: 'Class-wise Results',
-      headers: ['Class', 'Course', 'Subject', 'Year / semester', 'Mode / batch', 'Average (/5)', 'Responses', 'Eligible', 'Rate (%)'],
+      headers: ['Class', 'Course', 'Subject', 'Type', 'Year / semester', 'Mode / batch', 'Average (/5)', 'Responses', 'Eligible', 'Rate (%)'],
       rows: report.rows.map((row) => {
         const metrics = row.hidden || publishCount(row.responseCount) === null
           ? [hidden, '-', '-', '-']
           : [row.average ?? unavailable, row.responseCount, publishCount(row.eligibleCount) ?? hidden,
               participationRate(row.responseRate, row.responseCount, row.eligibleCount)];
+        const typeLabel = row.electiveGroup ? `${row.subjectType} (${row.electiveGroup})` : row.subjectType;
         return [
-          row.className, row.course, `${row.subjectCode} - ${row.subjectName}`, `${row.academicYear} / ${row.semester}`,
+          row.className, row.course, `${row.subjectCode} - ${row.subjectName}`, typeLabel, `${row.academicYear} / ${row.semester}`,
           `${row.teachingMode} / ${row.batch ?? 'All batches'}`, ...metrics,
         ];
       }),
@@ -234,11 +235,12 @@ function analysisDocument(report: AnalysisReportPayload) {
     },
     {
       name: 'Teachers',
-      headers: ['Teacher', 'Department', 'Class', 'Course', 'Subject code', 'Subject', 'Year', 'Semester',
+      headers: ['Teacher', 'Department', 'Class', 'Course', 'Subject code', 'Subject', 'Type', 'Choice group', 'Year', 'Semester',
         'Teaching mode', 'Batch', 'Responses', 'Average (/5)'],
       rows: teachers.map((row) => [
         row.teacherName, row.department, row.className, row.course, row.subjectCode, row.subjectName,
-        row.academicYear, row.semester, row.teachingMode, row.batch ?? 'All batches', row.responseCount, row.averageScore,
+        row.subjectType, row.electiveGroup ?? '', row.academicYear, row.semester, row.teachingMode,
+        row.batch ?? 'All batches', row.responseCount, row.averageScore,
       ]),
     },
     {

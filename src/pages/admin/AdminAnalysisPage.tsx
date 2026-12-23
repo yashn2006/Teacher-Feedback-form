@@ -481,6 +481,13 @@ export function AdminAnalysisPage() {
                                 <span>
                                   {item.subjectCode} · {item.subjectName} ({item.className})
                                 </span>
+                                {item.subjectType !== 'Core' && (
+                                  <StatusPill tone={item.subjectType === 'OE' ? 'teal' : 'purple'}>
+                                    {item.electiveGroup
+                                      ? `${item.subjectType} · ${item.electiveGroup}`
+                                      : item.subjectType}
+                                  </StatusPill>
+                                )}
                                 <StatusPill tone="teal">{item.teachingMode}</StatusPill>
                               </span>
                               <span className="tabular-nums font-medium">

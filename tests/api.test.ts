@@ -2227,5 +2227,701 @@ describe('SIES teacher evaluation API', () => {
       assert.deepEqual(await counts(), before);
     });
   });
+
+  // -------------------------------------- subject types & elective choices
+
+  describe('subject types and student elective choices', () => {
+    it('enforces Core/OE/Elective choice-group rules on create, update, bulk teacher import, and lock states', async () => {
+      const cls = await admin.req('POST', '/api/admin/classes', {
+        name: 'SY B.Sc. Electives Test',
+        level: 'SY',
+        course: 'B.Sc. Electives',
+        division: 'A',
+        semesters: ['Semester III', 'Semester IV'],
+      });
+      assert.equal(cls.status, 201, JSON.stringify(cls.body));
+      const classId = cls.body.id as string;
+
+      // Core is the default and cannot have a choice group.
+      const coreDefault = await admin.req('POST', '/api/admin/subjects', {
+        code: 'ELC301',
+        name: 'Core Foundations',
+        classId,
+        semester: 'Semester III',
+        credits: 4,
+      });
+      assert.equal(coreDefault.status, 201, JSON.stringify(coreDefault.body));
+      assert.equal(coreDefault.body.subjectType, 'Core');
+      assert.equal(coreDefault.body.electiveGroup, null);
+
+      const coreWithGroup = await admin.req('POST', '/api/admin/subjects', {
+        code: 'ELC302',
+        name: 'Bad Core',
+        classId,
+        semester: 'Semester III',
+        credits: 3,
+        subjectType: 'Core',
+        electiveGroup: 'Elective 1',
+      });
+      assert.equal(coreWithGroup.status, 422);
+
+      // Elective MUST have a choice group.
+      const electiveNoGroup = await admin.req('POST', '/api/admin/subjects', {
+        code: 'ELC303',
+        name: 'Bad Elective',
+        classId,
+        semester: 'Semester III',
+        credits: 3,
+        subjectType: 'Elective',
+        electiveGroup: null,
+      });
+      assert.equal(electiveNoGroup.status, 422);
+
+      // OE without a group is allowed (treated as compulsory).
+      const oeCompulsory = await admin.req('POST', '/api/admin/subjects', {
+        code: 'OEC301',
+        name: 'Compulsory Open Elective',
+        classId,
+        semester: 'Semester III',
+        credits: 2,
+        subjectType: 'OE',
+      });
+      assert.equal(oeCompulsory.status, 201, JSON.stringify(oeCompulsory.body));
+      assert.equal(oeCompulsory.body.subjectType, 'OE');
+      assert.equal(oeCompulsory.body.electiveGroup, null);
+
+      // PATCH updates type/group when form is not open and no choices exist.
+      const patched = await admin.req('PATCH', `/api/admin/subjects/${coreDefault.body.id}`, {
+        subjectType: 'OE',
+        electiveGroup: null,
+      });
+      assert.equal(patched.status, 200, JSON.stringify(patched.body));
+      assert.equal(patched.body.subjectType, 'OE');
+
+      const restored = await admin.req('PATCH', `/api/admin/subjects/${coreDefault.body.id}`, {
+        subjectType: 'Core',
+        electiveGroup: null,
+      });
+      assert.equal(restored.status, 200, JSON.stringify(restored.body));
+      assert.equal(restored.body.subjectType, 'Core');
+
+      // Bulk teacher import: validates Core/Elective rules, sets type/group on new subjects, keeps existing unchanged with warning.
+      const importRows = [
+        {
+          rowNumber: 2,
+          teacherName: 'Dr. Elective Guide',
+          teacherDepartment: 'Computer Science',
+          className: 'SY B.Sc. Electives Test',
+          semester: 'Semester III',
+          subjectName: 'Cloud Computing',
+          subjectType: 'Elective',
+          electiveGroup: 'Elective 1',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+        {
+          rowNumber: 3,
+          teacherName: 'Dr. Elective Guide',
+          teacherDepartment: 'Computer Science',
+          className: 'SY B.Sc. Electives Test',
+          semester: 'Semester III',
+          subjectName: 'Invalid Core With Group',
+          subjectType: 'Core',
+          electiveGroup: 'Group X',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+        {
+          rowNumber: 4,
+          teacherName: 'Dr. Elective Guide',
+          teacherDepartment: 'Computer Science',
+          className: 'SY B.Sc. Electives Test',
+          semester: 'Semester III',
+          subjectName: 'Invalid Elective No Group',
+          subjectType: 'Elective',
+          electiveGroup: '',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+        {
+          rowNumber: 5,
+          teacherName: 'Dr. Elective Guide',
+          teacherDepartment: 'Computer Science',
+          className: 'SY B.Sc. Electives Test',
+          semester: 'Semester III',
+          subjectName: 'Core Foundations',
+          subjectType: 'OE',
+          electiveGroup: 'OE 1',
+          teachingMode: 'Lecture',
+          batch: '',
+          academicYear: '2026-27',
+        },
+      ];
+
+      const imported = await admin.req('POST', '/api/admin/teachers/import', { rows: importRows });
+      assert.equal(imported.status, 200, JSON.stringify(imported.body));
+      assert.equal(imported.body.summary.validRows, 2);
+      assert.equal(imported.body.summary.errorRows, 2);
+      assert.deepEqual(imported.body.rejected.map((r: Json) => r.rowNumber), [3, 4]);
+      assert.match(imported.body.rejected[0].errors[0], /Core subjects cannot have a choice group/i);
+      assert.match(imported.body.rejected[1].errors[0], /Elective subjects must have a choice group/i);
+
+      // Existing subject Core Foundations stayed Core/null with a warning.
+      const existingCheck = imported.body.rows.find((r: Json) => r.rowNumber === 5);
+      assert.equal(existingCheck.subjectType, 'Core');
+      assert.equal(existingCheck.electiveGroup, null);
+      assert.ok(existingCheck.warnings.some((w: string) => /kept unchanged/i.test(w)));
+
+      const cloudSubject = (
+        await db.query(
+          `select id, subject_type, elective_group from subjects where class_id = $1 and name = 'Cloud Computing'`,
+          [classId]
+        )
+      ).rows[0];
+      assert.equal(cloudSubject.subject_type, 'Elective');
+      assert.equal(cloudSubject.elective_group, 'Elective 1');
+
+      // Second Elective + OE group subjects + teachers for student filtering and lock tests.
+      const guide = (
+        await db.query(`select id from teachers where lower(name) = lower('Dr. Elective Guide')`)
+      ).rows[0];
+      const teacher2 = await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'ELC-T02',
+        name: 'Prof. Second Guide',
+        department: 'Computer Science',
+        designation: 'Assistant Professor',
+        email: 'second.guide@sies.edu.in',
+        active: true,
+      });
+      assert.equal(teacher2.status, 201, JSON.stringify(teacher2.body));
+
+      const elecB = await admin.req('POST', '/api/admin/subjects', {
+        code: 'ELC304',
+        name: 'Edge Analytics',
+        classId,
+        semester: 'Semester III',
+        credits: 3,
+        subjectType: 'Elective',
+        electiveGroup: 'Elective 1',
+      });
+      const oeA = await admin.req('POST', '/api/admin/subjects', {
+        code: 'OEC302',
+        name: 'Media Studies',
+        classId,
+        semester: 'Semester III',
+        credits: 2,
+        subjectType: 'OE',
+        electiveGroup: 'OE 1',
+      });
+      const oeB = await admin.req('POST', '/api/admin/subjects', {
+        code: 'OEC303',
+        name: 'Indian Heritage',
+        classId,
+        semester: 'Semester III',
+        credits: 2,
+        subjectType: 'OE',
+        electiveGroup: 'OE 1',
+      });
+      assert.equal(elecB.status, 201);
+      assert.equal(oeA.status, 201);
+      assert.equal(oeB.status, 201);
+
+      for (const [subjectId, teacherId] of [
+        [oeCompulsory.body.id, teacher2.body.id],
+        [elecB.body.id, teacher2.body.id],
+        [oeA.body.id, guide.id],
+        [oeB.body.id, teacher2.body.id],
+      ]) {
+        const assigned = await admin.req('POST', '/api/admin/assignments', {
+          classId,
+          semester: 'Semester III',
+          subjectId,
+          teacherId,
+          academicYear: '2026-27',
+          batch: null,
+          teachingMode: 'Lecture',
+        });
+        assert.equal(assigned.status, 201, JSON.stringify(assigned.body));
+      }
+
+      // Import students with optional oeSubject & electiveSubject (blank leaves missing / does not erase).
+      const stuImport = await admin.req('POST', '/api/admin/students/import', {
+        rows: [
+          { rowNumber: 2, rollNumber: '26EL001', name: 'Alice Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 90, oeSubject: 'OEC302', electiveSubject: 'Cloud Computing' },
+          { rowNumber: 3, rollNumber: '26EL002', name: 'Bob Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 90, oeSubject: 'OEC302', electiveSubject: 'Cloud Computing' },
+          { rowNumber: 4, rollNumber: '26EL003', name: 'Carol Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 90, oeSubject: 'OEC302', electiveSubject: 'Cloud Computing' },
+          { rowNumber: 5, rollNumber: '26EL004', name: 'Dan Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 90, oeSubject: 'OEC302', electiveSubject: 'Cloud Computing' },
+          { rowNumber: 6, rollNumber: '26EL005', name: 'Eve Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 90, oeSubject: 'OEC302', electiveSubject: 'Cloud Computing' },
+          { rowNumber: 7, rollNumber: '26EL006', name: 'Frank Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 90, oeSubject: 'OEC303', electiveSubject: 'ELC304' },
+          { rowNumber: 8, rollNumber: '26EL007', name: 'Grace Missing', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 90, oeSubject: '', electiveSubject: '' },
+        ],
+      });
+      assert.equal(stuImport.status, 200, JSON.stringify(stuImport.body));
+      assert.equal(stuImport.body.importedCount, 7);
+      assert.equal(stuImport.body.skipped.length, 0);
+
+      // Re-importing with blank choice cells MUST NOT erase Alice's saved choices.
+      const reimportBlank = await admin.req('POST', '/api/admin/students/import', {
+        rows: [
+          { rowNumber: 2, rollNumber: '26EL001', name: 'Alice Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 92, oeSubject: '', electiveSubject: '' },
+        ],
+      });
+      assert.equal(reimportBlank.status, 200, JSON.stringify(reimportBlank.body));
+      const studentsRes = await admin.req('GET', '/api/admin/students');
+      assert.equal(studentsRes.status, 200);
+      const alice = studentsRes.body.students.find((s: Json) => s.rollNumber === '26EL001');
+      const grace = studentsRes.body.students.find((s: Json) => s.rollNumber === '26EL007');
+      assert.equal(alice.electiveChoices.length, 2);
+      assert.deepEqual(alice.missingElectiveGroups, []);
+      assert.deepEqual([...grace.missingElectiveGroups].sort(), ['Elective 1', 'OE 1']);
+
+      // IN_USE: cannot change Cloud Computing's choice group while students have choices recorded for it.
+      const inUsePatch = await admin.req('PATCH', `/api/admin/subjects/${cloudSubject.id}`, {
+        subjectType: 'Elective',
+        electiveGroup: 'Elective 2',
+      });
+      assert.equal(inUsePatch.status, 409);
+      assert.equal(inUsePatch.body.code, 'IN_USE');
+
+      // Mismatched subject/group on PUT /students/:id/choices is rejected.
+      const wrongGroup = await admin.req('PUT', `/api/admin/students/${grace.id}/choices`, {
+        choices: [{ electiveGroup: 'OE 1', subjectId: cloudSubject.id }],
+      });
+      assert.equal(wrongGroup.status, 422);
+
+      // Open a form for Semester III -> subject type/group changes become locked (409 SUBJECT_LOCKED).
+      const formRes = await admin.req('POST', '/api/admin/forms', {
+        title: 'Electives Eval Sem III',
+        classId,
+        semester: 'Semester III',
+        academicYear: '2026-27',
+        minAttendance: 75,
+        openDate: '2020-01-01',
+        closeDate: '2035-12-31',
+        status: 'open',
+        questions: [
+          { category: 'Teaching & Delivery', text: 'Explains the subject concepts clearly.' },
+        ],
+      });
+      assert.equal(formRes.status, 201, JSON.stringify(formRes.body));
+      const formId = formRes.body.id as string;
+
+      const lockedPatch = await admin.req('PATCH', `/api/admin/subjects/${coreDefault.body.id}`, {
+        subjectType: 'OE',
+        electiveGroup: null,
+      });
+      assert.equal(lockedPatch.status, 409);
+      assert.equal(lockedPatch.body.code, 'SUBJECT_LOCKED');
+
+      const lockedAssign = await admin.req('POST', '/api/admin/assignments', {
+        classId,
+        semester: 'Semester III',
+        subjectId: coreDefault.body.id,
+        teacherId: guide.id,
+        academicYear: '2026-27',
+        batch: null,
+        teachingMode: 'Lecture',
+        subjectType: 'OE',
+        electiveGroup: null,
+      });
+      assert.equal(lockedAssign.status, 409);
+      assert.equal(lockedAssign.body.code, 'SUBJECT_LOCKED');
+
+      // Student with missing choices sees ONLY compulsory subjects (no grouped subjects) and cannot submit.
+      const pwByRoll = new Map<string, string>(
+        stuImport.body.credentials.map((c: Json) => [c.rollNumber, c.tempPassword])
+      );
+      const graceClient = await studentClient('26EL007', pwByRoll.get('26EL007')!);
+      const graceDash = (await graceClient.req('GET', '/api/student/dashboard')).body;
+      assert.deepEqual([...graceDash.missingElectiveGroups].sort(), ['Elective 1', 'OE 1']);
+      const graceCodes = graceDash.subjects.map((s: Json) => s.subjectCode).sort();
+      assert.deepEqual(graceCodes, ['ELC301', 'OEC301']);
+
+      const graceBlocked = await graceClient.req('POST', `/api/student/feedback/${formId}/submit`, {
+        entries: entriesFor(graceDash, 4),
+      });
+      assert.equal(graceBlocked.status, 422);
+      assert.equal(graceBlocked.body.code, 'MISSING_ELECTIVE_CHOICE');
+
+      // Alice sees Core + ungrouped OE + her chosen OE & Elective ONLY.
+      const aliceClient = await studentClient('26EL001', pwByRoll.get('26EL001')!);
+      const aliceDash = (await aliceClient.req('GET', '/api/student/dashboard')).body;
+      assert.deepEqual(aliceDash.missingElectiveGroups, []);
+      const aliceCodes = aliceDash.subjects.map((s: Json) => s.subjectCode).sort();
+      assert.deepEqual(aliceCodes, ['ELC301', 'OEC301', 'OEC302', aliceDash.subjects.find((s: Json) => s.subjectName === 'Cloud Computing').subjectCode].sort());
+      assert.equal(aliceDash.subjects.some((s: Json) => s.subjectCode === 'ELC304' || s.subjectCode === 'OEC303'), false);
+
+      // Submitting an unchosen subject is rejected server-side.
+      const spoofedEntries = entriesFor(aliceDash, 4);
+      spoofedEntries[spoofedEntries.length - 1].subjectId = elecB.body.id;
+      spoofedEntries[spoofedEntries.length - 1].teacherId = teacher2.body.id;
+      const spoofed = await aliceClient.req('POST', `/api/student/feedback/${formId}/submit`, {
+        entries: spoofedEntries,
+      });
+      assert.equal(spoofed.status, 422);
+
+      // Five students submit for Cloud Computing / OEC302; Frank submits for ELC304 / OEC303 (1 response -> hidden!).
+      for (const roll of ['26EL001', '26EL002', '26EL003', '26EL004', '26EL005']) {
+        const c = roll === '26EL001' ? aliceClient : await studentClient(roll, pwByRoll.get(roll)!);
+        const d = (await c.req('GET', '/api/student/dashboard')).body;
+        const sub = await c.req('POST', `/api/student/feedback/${formId}/submit`, { entries: entriesFor(d, 5) });
+        assert.equal(sub.status, 201, `${roll}: ${JSON.stringify(sub.body)}`);
+      }
+      const frankClient = await studentClient('26EL006', pwByRoll.get('26EL006')!);
+      const frankDash = (await frankClient.req('GET', '/api/student/dashboard')).body;
+      assert.equal((await frankClient.req('POST', `/api/student/feedback/${formId}/submit`, { entries: entriesFor(frankDash, 4) })).status, 201);
+
+      // Choices are locked after submission (both PUT /choices and student import skip).
+      const lockedChoicesPut = await admin.req('PUT', `/api/admin/students/${alice.id}/choices`, {
+        choices: [{ electiveGroup: 'Elective 1', subjectId: elecB.body.id }],
+      });
+      assert.equal(lockedChoicesPut.status, 409);
+      assert.equal(lockedChoicesPut.body.code, 'CHOICES_LOCKED');
+
+      const lockedChoicesImport = await admin.req('POST', '/api/admin/students/import', {
+        rows: [
+          { rowNumber: 2, rollNumber: '26EL001', name: 'Alice Elec', className: 'SY B.Sc. Electives Test', semester: 'Semester III', attendancePercent: 92, oeSubject: '', electiveSubject: 'ELC304' },
+        ],
+      });
+      assert.equal(lockedChoicesImport.status, 200);
+      assert.equal(lockedChoicesImport.body.skipped.length, 1);
+      assert.match(lockedChoicesImport.body.skipped[0].errors[0], /already submitted feedback/i);
+
+      // Ambiguous multi-group student import: adding a second Elective group in Semester IV rejects import with clear message.
+      assert.equal((await admin.req('POST', '/api/admin/subjects', {
+        code: 'ELC401', name: 'Sem IV Opt A', classId, semester: 'Semester IV', credits: 3, subjectType: 'Elective', electiveGroup: 'Elective A',
+      })).status, 201);
+      assert.equal((await admin.req('POST', '/api/admin/subjects', {
+        code: 'ELC402', name: 'Sem IV Opt B', classId, semester: 'Semester IV', credits: 3, subjectType: 'Elective', electiveGroup: 'Elective B',
+      })).status, 201);
+      const multiGroupImport = await admin.req('POST', '/api/admin/students/import', {
+        rows: [
+          { rowNumber: 2, rollNumber: '26EL008', name: 'Hank Multi', className: 'SY B.Sc. Electives Test', semester: 'Semester IV', attendancePercent: 90, electiveSubject: 'ELC401' },
+        ],
+      });
+      assert.equal(multiGroupImport.status, 200);
+      assert.equal(multiGroupImport.body.importedCount, 0);
+      assert.equal(multiGroupImport.body.skipped.length, 1);
+      assert.match(multiGroupImport.body.skipped[0].errors[0], /more than one Elective choice group/i);
+
+      // Analysis & teacher reports carry subjectType/electiveGroup, scope eligibleCount to voters who chose the group subject, and keep < 5 hidden.
+      const analysis = await admin.req('POST', '/api/admin/analysis', {
+        academicYear: '2026-27',
+        semester: 'Semester III',
+        level: 'SY',
+        course: 'B.Sc. Electives',
+      });
+      assert.equal(analysis.status, 200, JSON.stringify(analysis.body));
+      const cloudRank = analysis.body.teacherRankings.find((r: Json) => r.subjectName === 'Cloud Computing');
+      const oeARank = analysis.body.teacherRankings.find((r: Json) => r.subjectCode === 'OEC302');
+      assert.ok(cloudRank);
+      assert.equal(cloudRank.subjectType, 'Elective');
+      assert.equal(cloudRank.electiveGroup, 'Elective 1');
+      assert.equal(cloudRank.responseCount, 5);
+      assert.equal(oeARank.subjectType, 'OE');
+      assert.equal(oeARank.electiveGroup, 'OE 1');
+      // Subjects with fewer than 5 responses (ELC304, OEC303) must stay hidden.
+      assert.equal(analysis.body.teacherRankings.some((r: Json) => r.subjectCode === 'ELC304' || r.subjectCode === 'OEC303'), false);
+
+      const guideReport = await admin.req(
+        'GET',
+        `/api/admin/analysis/teachers/${guide.id}?academicYear=2026-27&semester=Semester%20III`
+      );
+      assert.equal(guideReport.status, 200, JSON.stringify(guideReport.body));
+      const guideCloud = guideReport.body.rows.find((r: Json) => r.subjectName === 'Cloud Computing');
+      assert.equal(guideCloud.subjectType, 'Elective');
+      assert.equal(guideCloud.electiveGroup, 'Elective 1');
+      assert.equal(guideCloud.hidden, false);
+      assert.equal(guideCloud.eligibleCount, 5);
+      assert.equal(guideCloud.responseCount, 5);
+
+      const secondReport = await admin.req(
+        'GET',
+        `/api/admin/analysis/teachers/${teacher2.body.id}?academicYear=2026-27&semester=Semester%20III`
+      );
+      assert.equal(secondReport.status, 200, JSON.stringify(secondReport.body));
+      const hiddenElecB = secondReport.body.rows.find((r: Json) => r.subjectCode === 'ELC304');
+      assert.equal(hiddenElecB.subjectType, 'Elective');
+      assert.equal(hiddenElecB.electiveGroup, 'Elective 1');
+      assert.equal(hiddenElecB.hidden, true);
+    });
+  });
+
+  // ------------------------- add/edit student & semester/year promotions
+
+  describe('student choices editor and semester/year promotion', () => {
+    it('supports admin-only add/edit student with class/semester choice dropdowns, semester promotion (incl. TY & PG-II), year promotion, year isolation, repeaters, and rollback', async () => {
+      // Create FY, SY, TY, and PG-II classes for isolated promotion checks.
+      const fy = (await admin.req('POST', '/api/admin/classes', {
+        name: 'FY B.Sc. Promo Test', level: 'FY', course: 'B.Sc. Promo', division: 'A', semesters: ['Semester I', 'Semester II'],
+      })).body;
+      const sy = (await admin.req('POST', '/api/admin/classes', {
+        name: 'SY B.Sc. Promo Test', level: 'SY', course: 'B.Sc. Promo', division: 'A', semesters: ['Semester III', 'Semester IV'],
+      })).body;
+      const ty = (await admin.req('POST', '/api/admin/classes', {
+        name: 'TY B.Sc. Promo Test', level: 'TY', course: 'B.Sc. Promo', division: 'A', semesters: ['Semester V', 'Semester VI'],
+      })).body;
+      const pg2 = (await admin.req('POST', '/api/admin/classes', {
+        name: 'PG-II M.Sc. Promo Test', level: 'PG-II', course: 'M.Sc. Promo', division: 'A', semesters: ['Semester III', 'Semester IV'],
+      })).body;
+
+      // Subjects across semesters for choice requirement & history checks.
+      const fyS1Oe = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'PR101', name: 'FY Sem I OE A', classId: fy.id, semester: 'Semester I', credits: 2, subjectType: 'OE', electiveGroup: 'OE 1',
+      })).body;
+      const fyS2El = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'PR201', name: 'FY Sem II Elec A', classId: fy.id, semester: 'Semester II', credits: 3, subjectType: 'Elective', electiveGroup: 'Elective 1',
+      })).body;
+      const syS3El = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'PR301', name: 'SY Sem III Elec A', classId: sy.id, semester: 'Semester III', credits: 3, subjectType: 'Elective', electiveGroup: 'Elective 1',
+      })).body;
+      const promoTeacher = (await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'PR-T01', name: 'Dr. Promo Teacher', department: 'Computer Science',
+        designation: 'Assistant Professor', email: 'promo.teacher@sies.edu.in', active: true,
+      })).body;
+      for (const subjectId of [fyS1Oe.id, fyS2El.id, syS3El.id]) {
+        const sem = subjectId === fyS1Oe.id ? 'Semester I' : subjectId === fyS2El.id ? 'Semester II' : 'Semester III';
+        const cid = subjectId === syS3El.id ? sy.id : fy.id;
+        assert.equal((await admin.req('POST', '/api/admin/assignments', {
+          classId: cid, semester: sem, subjectId, teacherId: promoTeacher.id,
+          academicYear: subjectId === syS3El.id ? '2027-28' : '2026-27', batch: null, teachingMode: 'Lecture',
+        })).status, 201);
+      }
+
+      // Non-admin access is blocked (403 for HOD, 401 for anonymous).
+      const anon = new Client(base);
+      assert.equal((await anon.req('POST', '/api/admin/students/promote/preview', {
+        promotionType: 'semester', sourceClassId: fy.id, sourceSemester: 'Semester I',
+      })).status, 401);
+      assert.equal((await hodCs.req('POST', '/api/admin/students/promote/preview', {
+        promotionType: 'semester', sourceClassId: fy.id, sourceSemester: 'Semester I',
+      })).status, 403);
+      assert.equal((await hodCs.req('POST', '/api/admin/students/promote', {
+        promotionType: 'semester', sourceClassId: fy.id, sourceSemester: 'Semester I', studentIds: [fy.id],
+      })).status, 403);
+
+      // Add students with class/semester-scoped choices.
+      const s1Create = await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26PR001', name: 'Asha Promo', classId: fy.id, semester: 'Semester I',
+        academicYear: '2026-27', batch: 'B1', attendancePercent: 80,
+        choices: [{ electiveGroup: 'OE 1', subjectId: fyS1Oe.id }],
+      });
+      assert.equal(s1Create.status, 201, JSON.stringify(s1Create.body));
+      const s1 = s1Create.body.student;
+      const s1Pw = s1Create.body.tempPassword as string;
+
+      // Wrong semester's choice subject is rejected on create.
+      const badChoiceCreate = await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26PR999', name: 'Bad Choice', classId: fy.id, semester: 'Semester I',
+        academicYear: '2026-27', batch: null, attendancePercent: 80,
+        choices: [{ electiveGroup: 'Elective 1', subjectId: fyS2El.id }],
+      });
+      assert.equal(badChoiceCreate.status, 422);
+
+      const s2Create = await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26PR002', name: 'Bharat Unticked', classId: fy.id, semester: 'Semester I',
+        academicYear: '2026-27', batch: 'B2', attendancePercent: 85,
+        choices: [{ electiveGroup: 'OE 1', subjectId: fyS1Oe.id }],
+      });
+      assert.equal(s2Create.status, 201);
+      const s2 = s2Create.body.student;
+
+      // Edit student name/batch without changing login credentials or attendance.
+      const s1Edited = await admin.req('PUT', `/api/admin/students/${s1.id}`, {
+        name: 'Asha Promo Updated', batch: 'B1', choices: [{ electiveGroup: 'OE 1', subjectId: fyS1Oe.id }],
+      });
+      assert.equal(s1Edited.status, 200);
+      assert.equal(s1Edited.body.name, 'Asha Promo Updated');
+      assert.equal(s1Edited.body.attendancePercent, 80);
+
+      // Update live attendance to 91% directly in students while student_enrollments still has 80% 'active'.
+      // Promotion MUST update that existing 'active' row to 'promoted' with 91%, NOT skip it.
+      await db.query(`update students set attendance_percent = 91, attended_classes = 91, total_classes = 100 where id = $1`, [s1.id]);
+
+      // Open 2026-27 FY Semester I form to verify historical eligibleCount survives promotion.
+      const fyS1Form = (await admin.req('POST', '/api/admin/forms', {
+        title: 'FY Sem I 2026-27', classId: fy.id, semester: 'Semester I', academicYear: '2026-27',
+        minAttendance: 75, openDate: '2020-01-01', closeDate: '2035-12-31', status: 'open',
+        questions: [{ category: 'Teaching & Delivery', text: 'Explains concepts clearly.' }],
+      })).body;
+      assert.equal(fyS1Form.eligibleCount, 2);
+
+      // Semester promotion preview saves nothing and defaults keepBatch = true.
+      const semPreview = await admin.req('POST', '/api/admin/students/promote/preview', {
+        promotionType: 'semester', sourceClassId: fy.id, sourceSemester: 'Semester I', sourceAcademicYear: '2026-27',
+      });
+      assert.equal(semPreview.status, 200, JSON.stringify(semPreview.body));
+      assert.equal(semPreview.body.keepBatchDefault, true);
+      assert.equal(semPreview.body.targetSemester, 'Semester II');
+      assert.equal(semPreview.body.students.length, 2);
+
+      // Year promotion is BLOCKED from Semester I (only allowed from second semester).
+      const earlyYear = await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'year', sourceClassId: fy.id, sourceSemester: 'Semester I',
+        sourceAcademicYear: '2026-27', targetClassId: sy.id, studentIds: [s1.id],
+      });
+      assert.equal(earlyYear.status, 422);
+      assert.equal(earlyYear.body.code, 'INVALID_SOURCE_SEMESTER');
+
+      // Semester promotion promotes only s1 (s2 unticked).
+      const semCommit = await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'semester', sourceClassId: fy.id, sourceSemester: 'Semester I',
+        sourceAcademicYear: '2026-27', studentIds: [s1.id],
+      });
+      assert.equal(semCommit.status, 200, JSON.stringify(semCommit.body));
+      assert.equal(semCommit.body.promotedCount, 1);
+
+      // Check archived 'active' row was updated to 'promoted' with latest 91% attendance!
+      const archivedS1 = (await db.query(
+        `select status, attendance_percent::float as pct, attended_classes, total_classes
+           from student_enrollments
+          where student_id = $1 and academic_year = '2026-27' and class_id = $2 and semester = 'Semester I'`,
+        [s1.id, fy.id]
+      )).rows[0];
+      assert.equal(archivedS1.status, 'promoted');
+      assert.equal(archivedS1.pct, 91);
+      assert.equal(archivedS1.attended_classes, 91);
+      assert.equal(archivedS1.total_classes, 100);
+
+      // s1 kept batch B1, reset attendance to 0, moved to Sem II, and requires new Elective 1 choice.
+      const studentsAfterSem = (await admin.req('GET', '/api/admin/students')).body.students;
+      const s1AfterSem = studentsAfterSem.find((x: Json) => x.id === s1.id);
+      const s2AfterSem = studentsAfterSem.find((x: Json) => x.id === s2.id);
+      assert.equal(s1AfterSem.semester, 'Semester II');
+      assert.equal(s1AfterSem.batch, 'B1');
+      assert.equal(s1AfterSem.attendancePercent, 0);
+      assert.deepEqual(s1AfterSem.electiveChoices, []);
+      assert.deepEqual(s1AfterSem.missingElectiveGroups, ['Elective 1']);
+      assert.equal(s1AfterSem.pastEnrollments.length, 1);
+      assert.equal(s2AfterSem.semester, 'Semester I'); // unticked stayed put!
+
+      // Old FY Sem I 2026-27 form eligibleCount MUST still be 2!
+      const formsAfterSem = (await admin.req('GET', '/api/admin/forms')).body.forms;
+      assert.equal(formsAfterSem.find((f: Json) => f.id === fyS1Form.id).eligibleCount, 2);
+
+      // Semester promotion is ALLOWED for TY (Sem V -> VI) and PG-II (Sem III -> IV).
+      const tyStu = (await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26TY001', name: 'Tara TY', classId: ty.id, semester: 'Semester V',
+        academicYear: '2026-27', batch: 'B1', attendancePercent: 88, choices: [],
+      })).body.student;
+      const pgStu = (await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26PG001', name: 'Pavan PG2', classId: pg2.id, semester: 'Semester III',
+        academicYear: '2026-27', batch: null, attendancePercent: 82, choices: [],
+      })).body.student;
+      assert.equal((await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'semester', sourceClassId: ty.id, sourceSemester: 'Semester V',
+        sourceAcademicYear: '2026-27', studentIds: [tyStu.id],
+      })).status, 200);
+      assert.equal((await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'semester', sourceClassId: pg2.id, sourceSemester: 'Semester III',
+        sourceAcademicYear: '2026-27', studentIds: [pgStu.id],
+      })).status, 200);
+
+      // Year promotion is BLOCKED for TY and PG-II (final year).
+      const tyYearPreview = await admin.req('POST', '/api/admin/students/promote/preview', {
+        promotionType: 'year', sourceClassId: ty.id, sourceSemester: 'Semester VI', sourceAcademicYear: '2026-27',
+      });
+      assert.equal(tyYearPreview.status, 200);
+      assert.equal(tyYearPreview.body.isFinalYear, true);
+      assert.equal(tyYearPreview.body.students[0].eligible, false);
+      assert.equal(tyYearPreview.body.students[0].defaultSelected, false);
+      const tyYearBlocked = await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'year', sourceClassId: ty.id, sourceSemester: 'Semester VI',
+        sourceAcademicYear: '2026-27', studentIds: [tyStu.id],
+      });
+      assert.equal(tyYearBlocked.status, 422);
+      assert.equal(tyYearBlocked.body.code, 'FINAL_YEAR');
+
+      const pgYearBlocked = await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'year', sourceClassId: pg2.id, sourceSemester: 'Semester IV',
+        sourceAcademicYear: '2026-27', studentIds: [pgStu.id],
+      });
+      assert.equal(pgYearBlocked.status, 422);
+      assert.equal(pgYearBlocked.body.code, 'FINAL_YEAR');
+
+      // Year promotion: FY Sem II (2026-27) -> SY Sem III (2027-28) clears batch by default, resets attendance, creates NO duplicate students.
+      await db.query(`update students set attendance_percent = 84 where id = $1`, [s1.id]);
+      const studentCountBefore = (await db.query(`select count(*)::int as n from students`)).rows[0].n;
+      const yearPreview = await admin.req('POST', '/api/admin/students/promote/preview', {
+        promotionType: 'year', sourceClassId: fy.id, sourceSemester: 'Semester II',
+        sourceAcademicYear: '2026-27', targetClassId: sy.id,
+      });
+      assert.equal(yearPreview.status, 200, JSON.stringify(yearPreview.body));
+      assert.equal(yearPreview.body.keepBatchDefault, false);
+      assert.equal(yearPreview.body.targetSemester, 'Semester III');
+      assert.equal(yearPreview.body.targetAcademicYear, '2027-28');
+
+      const yearCommit = await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'year', sourceClassId: fy.id, sourceSemester: 'Semester II',
+        sourceAcademicYear: '2026-27', targetClassId: sy.id, studentIds: [s1.id],
+      });
+      assert.equal(yearCommit.status, 200, JSON.stringify(yearCommit.body));
+      const studentCountAfter = (await db.query(`select count(*)::int as n from students`)).rows[0].n;
+      assert.equal(studentCountAfter, studentCountBefore); // No duplicate student rows!
+
+      // Student login still works with original password after promotion.
+      const s1Client = await studentClient('26PR001', s1Pw);
+      const s1Loaded = (await s1Client.req('GET', '/api/student/dashboard')).body.student;
+      assert.equal(s1Loaded.classId, sy.id);
+      assert.equal(s1Loaded.semester, 'Semester III');
+      assert.equal(s1Loaded.academicYear, '2027-28');
+      assert.equal(s1Loaded.batch, null); // Cleared by default on year promotion!
+      assert.equal(s1Loaded.attendancePercent, 0);
+      assert.deepEqual(s1Loaded.electiveChoices, []);
+
+      // Academic year isolation: adding a brand-new 2027-28 FY Sem I student must NOT change 2026-27 FY Sem I form's eligibleCount!
+      const nextYearFy = await admin.req('POST', '/api/admin/students', {
+        rollNumber: '27PR001', name: 'New Cohort FY', classId: fy.id, semester: 'Semester I',
+        academicYear: '2027-28', batch: null, attendancePercent: 95, choices: [],
+      });
+      assert.equal(nextYearFy.status, 201);
+      const formsAfterNewYear = (await admin.req('GET', '/api/admin/forms')).body.forms;
+      assert.equal(formsAfterNewYear.find((f: Json) => f.id === fyS1Form.id).eligibleCount, 2);
+
+      // Repeating a year: inserting a 2027-28 active enrollment for s1 in FY Sem I does NOT clash with archived 2026-27 record.
+      await db.query(
+        `insert into student_enrollments (student_id, academic_year, class_id, semester, status, attendance_percent)
+         values ($1, '2027-28', $2, 'Semester I', 'active', 0)`,
+        [s1.id, fy.id]
+      );
+      const s1FySem1Rows = (await db.query(
+        `select academic_year, status from student_enrollments where student_id = $1 and class_id = $2 and semester = 'Semester I' order by academic_year`,
+        [s1.id, fy.id]
+      )).rows;
+      assert.deepEqual(s1FySem1Rows, [
+        { academic_year: '2026-27', status: 'promoted' },
+        { academic_year: '2027-28', status: 'active' },
+      ]);
+
+      // Re-promoting s1 from FY Sem I 2026-27 is rejected cleanly (already moved).
+      const doublePromo = await admin.req('POST', '/api/admin/students/promote', {
+        promotionType: 'semester', sourceClassId: fy.id, sourceSemester: 'Semester I',
+        sourceAcademicYear: '2026-27', studentIds: [s1.id],
+      });
+      assert.equal(doublePromo.status, 409);
+      assert.equal(doublePromo.body.code, 'STUDENT_CHANGED');
+
+      // Rollback check: failing midway through commit leaves s2 unchanged in FY Sem I.
+      await db.query('alter table student_promotions rename column promoted_count to unavailable_promoted_count');
+      try {
+        const failedPromo = await admin.req('POST', '/api/admin/students/promote', {
+          promotionType: 'semester', sourceClassId: fy.id, sourceSemester: 'Semester I',
+          sourceAcademicYear: '2026-27', studentIds: [s2.id],
+        });
+        assert.equal(failedPromo.status, 500);
+      } finally {
+        await db.query('alter table student_promotions rename column unavailable_promoted_count to promoted_count');
+      }
+      const s2Check = (await db.query(`select class_id, semester, attendance_percent::float as pct from students where id = $1`, [s2.id])).rows[0];
+      assert.equal(s2Check.class_id, fy.id);
+      assert.equal(s2Check.semester, 'Semester I');
+      assert.equal(s2Check.pct, 85);
+    });
+  });
 });
+
+
 

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { hashPassword, requireAdmin } from '../auth';
 import { db } from '../db';
 import { asyncHandler, HttpError, idParam, UUID_RE } from '../errors';
-import { expectedAssignments, loadForms, loadStudents, round1, type Queryable } from '../queries';
+import { loadActiveElectiveGroups, loadForms, loadStudents, round1, type Queryable } from '../queries';
 import {
   normalizeRollNumber,
   ROLL_NUMBER_ERROR_MESSAGE,
@@ -17,6 +17,15 @@ import {
   previewTeacherImport,
   teacherImportRequestSchema,
 } from '../teacherImport';
+import { currentAcademicYear } from '../../shared/teacherImport';
+import {
+  firstSemesterOfClass,
+  isFinalYearLevel,
+  isSecondSemesterOfYear,
+  NEXT_CLASS_LEVEL,
+  nextAcademicYear,
+  nextSemesterInClass,
+} from '../../shared/studentPromotion';
 
 export const adminRouter = Router();
 adminRouter.use(requireAdmin);
@@ -37,6 +46,93 @@ const optionalBatch = z
   .max(10, 'Batch can be at most 10 characters.')
   .nullish()
   .transform((value) => value || null);
+const SUBJECT_TYPES = ['Core', 'OE', 'Elective'] as const;
+const optionalElectiveGroup = z
+  .string()
+  .trim()
+  .max(50, 'Choice group can be at most 50 characters.')
+  .nullish()
+  .transform((value) => {
+    const cleaned = value?.replace(/\s+/g, ' ').trim() ?? '';
+    return cleaned || null;
+  });
+
+function validateSubjectTypeAndGroup(
+  subjectType: (typeof SUBJECT_TYPES)[number],
+  electiveGroup: string | null
+) {
+  if (subjectType === 'Core' && electiveGroup !== null) {
+    throw new HttpError(422, 'Core subjects cannot have a choice group.');
+  }
+  if (subjectType === 'Elective' && electiveGroup === null) {
+    throw new HttpError(
+      422,
+      'Elective subjects must have a choice group so they are not shown to the whole class by mistake.'
+    );
+  }
+}
+
+async function isSubjectLockedByForm(client: Queryable, classId: string, semester: string): Promise<boolean> {
+  const { rows } = await client.query(
+    `select exists (
+       select 1
+         from forms f
+        where f.class_id = $1
+          and f.semester = $2
+          and (
+            f.status = 'open'
+            or exists (select 1 from submissions sub where sub.form_id = f.id)
+            or exists (select 1 from responses r where r.form_id = f.id)
+          )
+     ) as locked`,
+    [classId, semester]
+  );
+  return Boolean(rows[0]?.locked);
+}
+
+async function updateSubjectTypeGroupSafely(
+  client: Queryable,
+  subjectId: string,
+  subjectType: (typeof SUBJECT_TYPES)[number],
+  electiveGroup: string | null
+) {
+  validateSubjectTypeAndGroup(subjectType, electiveGroup);
+  const res = await client.query(
+    `select id, class_id, semester, subject_type, elective_group from subjects where id = $1 for update`,
+    [subjectId]
+  );
+  if (res.rows.length === 0) throw new HttpError(404, 'Subject not found.');
+  const current = res.rows[0];
+  const groupChanged = (current.elective_group ?? null) !== electiveGroup;
+  const typeChanged = current.subject_type !== subjectType;
+  if (!typeChanged && !groupChanged) return current;
+
+  if (await isSubjectLockedByForm(client, current.class_id, current.semester)) {
+    throw new HttpError(
+      409,
+      'This subject’s type or choice group cannot be changed while its feedback form is open or already has feedback.',
+      'SUBJECT_LOCKED'
+    );
+  }
+  if (groupChanged) {
+    const choiceUse = await client.query(
+      `select exists(select 1 from student_subject_choices where subject_id = $1) as used`,
+      [subjectId]
+    );
+    if (choiceUse.rows[0]?.used) {
+      throw new HttpError(
+        409,
+        'Students already have choices recorded for this subject. Clear those choices before changing its choice group.',
+        'IN_USE'
+      );
+    }
+  }
+  const updated = await client.query(
+    `update subjects set subject_type = $2, elective_group = $3 where id = $1 returning *`,
+    [subjectId, subjectType, electiveGroup]
+  );
+  return updated.rows[0];
+}
 
 // No lookalike characters: no 0/O, 1/l/I.
 const TEMP_PASSWORD_ALPHABET =
@@ -103,6 +199,8 @@ const subjectJson = (r: any) => ({
   classId: r.class_id,
   semester: r.semester,
   credits: r.credits,
+  subjectType: r.subject_type,
+  electiveGroup: r.elective_group ?? null,
 });
 const teacherJson = (r: any) => ({
   id: r.id,
@@ -217,12 +315,20 @@ const subjectSchema = z.object({
   classId: uuid,
   semester: z.string().trim().min(1).max(30),
   credits: z.number().int().min(0).max(20),
+  subjectType: z.enum(SUBJECT_TYPES).default('Core'),
+  electiveGroup: optionalElectiveGroup,
+});
+
+const subjectUpdateSchema = z.object({
+  subjectType: z.enum(SUBJECT_TYPES),
+  electiveGroup: optionalElectiveGroup,
 });
 
 adminRouter.post(
   '/subjects',
   asyncHandler(async (req, res) => {
     const body = subjectSchema.parse(req.body);
+    validateSubjectTypeAndGroup(body.subjectType, body.electiveGroup);
     const cls = await requireClass(body.classId);
     if (!cls.semesters.includes(body.semester)) {
       throw new HttpError(422, `${body.semester} is not one of the semesters of ${cls.name}.`);
@@ -230,12 +336,24 @@ adminRouter.post(
     const code = body.code.toUpperCase();
     const { rows } = await withDuplicateMessage(`Subject code ${code} already exists for this class.`, () =>
       db.query(
-        `insert into subjects (code, name, class_id, semester, credits)
-         values ($1, $2, $3, $4, $5) returning *`,
-        [code, body.name, body.classId, body.semester, body.credits]
+        `insert into subjects (code, name, class_id, semester, credits, subject_type, elective_group)
+         values ($1, $2, $3, $4, $5, $6, $7) returning *`,
+        [code, body.name, body.classId, body.semester, body.credits, body.subjectType, body.electiveGroup]
       )
     );
     res.status(201).json(subjectJson(rows[0]));
+  })
+);
+
+adminRouter.patch(
+  '/subjects/:id',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id);
+    const body = subjectUpdateSchema.parse(req.body);
+    const updated = await db.tx((client) =>
+      updateSubjectTypeGroupSafely(client, id, body.subjectType, body.electiveGroup)
+    );
+    res.json(subjectJson(updated));
   })
 );
 
@@ -244,7 +362,7 @@ adminRouter.delete(
   asyncHandler(async (req, res) => {
     const id = idParam(req.params.id);
     const result = await withInUseMessage(
-      'Feedback has already been collected for this subject, so it cannot be deleted.',
+      'Feedback or student choices already exist for this subject, so it cannot be deleted.',
       () => db.query(`delete from subjects where id = $1`, [id])
     );
     if (result.rowCount === 0) throw new HttpError(404, 'Subject not found.');
@@ -448,6 +566,8 @@ const assignmentSchema = z.object({
   teachingMode: z.enum(['Lecture', 'Practical', 'Lecture + Practical']).default('Lecture + Practical'),
   /** false (default): this teacher replaces the subject's current teacher. true: adds a second teacher. */
   addAnother: z.boolean().default(false),
+  subjectType: z.enum(SUBJECT_TYPES).optional(),
+  electiveGroup: optionalElectiveGroup.optional(),
 });
 
 adminRouter.post(
@@ -455,7 +575,10 @@ adminRouter.post(
   asyncHandler(async (req, res) => {
     const b = assignmentSchema.parse(req.body);
 
-    const subject = await db.query(`select class_id, semester from subjects where id = $1`, [b.subjectId]);
+    const subject = await db.query(
+      `select class_id, semester, subject_type, elective_group from subjects where id = $1`,
+      [b.subjectId]
+    );
     if (subject.rows.length === 0) throw new HttpError(404, 'Subject not found.');
     if (subject.rows[0].class_id !== b.classId || subject.rows[0].semester !== b.semester) {
       throw new HttpError(422, 'That subject does not belong to the selected class and semester.');
@@ -465,6 +588,17 @@ adminRouter.post(
     if (!teacher.rows[0].active) throw new HttpError(422, 'That teacher is marked inactive.');
 
     const id = await db.tx(async (client) => {
+      if (b.subjectType !== undefined || b.electiveGroup !== undefined) {
+        const nextType = b.subjectType ?? subject.rows[0].subject_type;
+        const nextGroup =
+          b.electiveGroup !== undefined
+            ? b.electiveGroup
+            : nextType === 'Core'
+            ? null
+            : subject.rows[0].elective_group;
+        await updateSubjectTypeGroupSafely(client, b.subjectId, nextType, nextGroup);
+      }
+
       const existing = await client.query(
         `select id, teacher_id from assignments
           where subject_id = $1 and academic_year = $2 and batch is not distinct from $3`,
@@ -518,13 +652,641 @@ adminRouter.delete(
 adminRouter.get(
   '/students',
   asyncHandler(async (_req, res) => {
-    const [students, classes] = await Promise.all([
+    const [students, classes, electiveGroups] = await Promise.all([
       loadStudents(''),
       db.query(`select * from classes order by level, name`),
+      loadActiveElectiveGroups(),
     ]);
-    res.json({ students, classes: classes.rows.map(classJson) });
+    res.json({ students, classes: classes.rows.map(classJson), electiveGroups });
   })
 );
+
+const studentChoicesSchema = z.object({
+  choices: z
+    .array(
+      z.object({
+        electiveGroup: z.string().trim().min(1).max(50),
+        subjectId: uuid.nullable(),
+      })
+    )
+    .max(20),
+});
+
+async function applyStudentChoices(
+  client: Queryable,
+  studentId: string,
+  classId: string,
+  semester: string,
+  choices: Array<{ electiveGroup: string; subjectId: string | null }>
+) {
+  if (choices.length === 0) return;
+  const [existingChoicesRes, lockedRes, subjectsRes] = await Promise.all([
+    client.query(
+      `select elective_group, subject_id from student_subject_choices
+        where student_id = $1 and class_id = $2 and semester = $3`,
+      [studentId, classId, semester]
+    ),
+    client.query(
+      `select exists (
+         select 1 from submissions sub
+         join forms f on f.id = sub.form_id
+        where sub.student_id = $1 and f.class_id = $2 and f.semester = $3
+       ) as locked`,
+      [studentId, classId, semester]
+    ),
+    client.query(
+      `select id, elective_group from subjects where class_id = $1 and semester = $2 and elective_group is not null`,
+      [classId, semester]
+    ),
+  ]);
+
+  const currentByGroup = new Map<string, string>();
+  for (const row of existingChoicesRes.rows) {
+    currentByGroup.set(String(row.elective_group).toUpperCase(), String(row.subject_id));
+  }
+  const subjectsById = new Map<string, { id: string; electiveGroup: string }>();
+  for (const row of subjectsRes.rows) {
+    subjectsById.set(String(row.id), { id: String(row.id), electiveGroup: String(row.elective_group) });
+  }
+
+  const hasChange = choices.some((c) => {
+    const key = c.electiveGroup.replace(/\s+/g, ' ').trim().toUpperCase();
+    return (currentByGroup.get(key) ?? null) !== c.subjectId;
+  });
+  if (lockedRes.rows[0]?.locked && hasChange) {
+    throw new HttpError(
+      409,
+      'This student has already submitted feedback for this form, so their elective choices cannot be changed.',
+      'CHOICES_LOCKED'
+    );
+  }
+
+  for (const choice of choices) {
+    const cleanGroup = choice.electiveGroup.replace(/\s+/g, ' ').trim();
+    const groupKey = cleanGroup.toUpperCase();
+    if (choice.subjectId === null) {
+      await client.query(
+        `delete from student_subject_choices
+          where student_id = $1 and class_id = $2 and semester = $3 and upper(elective_group) = $4`,
+        [studentId, classId, semester, groupKey]
+      );
+      continue;
+    }
+    const sub = subjectsById.get(choice.subjectId);
+    if (!sub || sub.electiveGroup.toUpperCase() !== groupKey) {
+      throw new HttpError(422, `Selected subject does not belong to group "${cleanGroup}" for this student’s class and semester.`);
+    }
+    await client.query(
+      `insert into student_subject_choices (student_id, class_id, semester, elective_group, subject_id, updated_at)
+       values ($1, $2, $3, $4, $5, now())
+       on conflict (student_id, class_id, semester, upper(elective_group))
+       do update set subject_id = excluded.subject_id, elective_group = excluded.elective_group, updated_at = now()`,
+      [studentId, classId, semester, sub.electiveGroup, sub.id]
+    );
+  }
+}
+
+const createStudentSchema = z.object({
+  rollNumber: z
+    .string()
+    .trim()
+    .min(ROLL_NUMBER_MIN_LENGTH, 'Roll number is too short.')
+    .max(ROLL_NUMBER_MAX_LENGTH, 'Roll number is too long.')
+    .regex(ROLL_NUMBER_PATTERN, ROLL_NUMBER_ERROR_MESSAGE)
+    .transform(normalizeRollNumber),
+  name: z.string().trim().min(2, 'Name is too short.').max(100),
+  classId: uuid,
+  semester: z.string().trim().min(1, 'Semester is missing.').max(30),
+  academicYear: yearString.optional(),
+  batch: optionalBatch,
+  attendancePercent: z.number().min(0).max(100).default(0),
+  choices: studentChoicesSchema.shape.choices.default([]),
+});
+
+const updateStudentSchema = z.object({
+  name: z.string().trim().min(2, 'Name is too short.').max(100),
+  batch: optionalBatch,
+  choices: studentChoicesSchema.shape.choices.default([]),
+});
+
+adminRouter.post(
+  '/students',
+  asyncHandler(async (req, res) => {
+    const b = createStudentSchema.parse(req.body);
+    const tempPassword = generateTempPassword();
+    const passwordHash = await hashPassword(tempPassword);
+
+    const created = await db.tx(async (client) => {
+      const cls = await requireClass(b.classId, client);
+      if (!cls.semesters.includes(b.semester)) {
+        throw new HttpError(422, `${b.semester} is not one of the semesters of ${cls.name}.`);
+      }
+
+      let academicYear = b.academicYear;
+      if (!academicYear) {
+        const latestForm = await client.query(
+          `select academic_year from forms where class_id = $1 and semester = $2 order by academic_year desc, created_at desc limit 1`,
+          [b.classId, b.semester]
+        );
+        academicYear = latestForm.rows[0]?.academic_year ?? currentAcademicYear();
+      }
+
+      const { rows } = await withDuplicateMessage('A student with that roll number already exists.', () =>
+        client.query(
+          `insert into students
+             (roll_number, name, class_id, semester, academic_year, batch, attendance_percent, attended_classes, total_classes,
+              password_hash, must_change_password)
+           values ($1, $2, $3, $4, $5, $6, $7, 0, 0, $8, true)
+           returning id`,
+          [b.rollNumber, b.name, b.classId, b.semester, academicYear, b.batch, b.attendancePercent, passwordHash]
+        )
+      );
+      const studentId = rows[0].id as string;
+
+      await client.query(
+        `insert into student_enrollments
+           (student_id, academic_year, class_id, semester, batch, attendance_percent, attended_classes, total_classes, status)
+         values ($1, $2, $3, $4, $5, $6, 0, 0, 'active')
+         on conflict (student_id, academic_year, class_id, semester)
+         do update set batch = excluded.batch, attendance_percent = excluded.attendance_percent, updated_at = now()`,
+        [studentId, academicYear, b.classId, b.semester, b.batch, b.attendancePercent]
+      );
+
+      if (b.choices.length > 0) {
+        await applyStudentChoices(client, studentId, b.classId, b.semester, b.choices);
+      }
+
+      const [loaded] = await loadStudents('s.id = $1', [studentId], client);
+      return loaded;
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({ student: created, tempPassword });
+  })
+);
+
+adminRouter.put(
+  '/students/:id',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id);
+    const b = updateStudentSchema.parse(req.body);
+
+    const updatedStudent = await db.tx(async (client) => {
+      const stuRes = await client.query(
+        `select id, class_id, semester, academic_year, attendance_percent, attended_classes, total_classes from students where id = $1 for update`,
+        [id]
+      );
+      if (stuRes.rows.length === 0) throw new HttpError(404, 'Student not found.');
+      const stu = stuRes.rows[0];
+
+      await applyStudentChoices(client, stu.id, stu.class_id, stu.semester, b.choices);
+
+      await client.query(
+        `update students set name = $2, batch = $3, updated_at = now() where id = $1`,
+        [stu.id, b.name, b.batch]
+      );
+
+      if (stu.academic_year) {
+        await client.query(
+          `update student_enrollments
+              set batch = $5, attendance_percent = $6, attended_classes = $7, total_classes = $8, updated_at = now()
+            where student_id = $1 and academic_year = $2 and class_id = $3 and semester = $4 and status = 'active'`,
+          [stu.id, stu.academic_year, stu.class_id, stu.semester, b.batch, stu.attendance_percent, stu.attended_classes, stu.total_classes]
+        );
+      }
+
+      const [loaded] = await loadStudents('s.id = $1', [stu.id], client);
+      return loaded;
+    });
+
+    res.json(updatedStudent);
+  })
+);
+
+adminRouter.put(
+  '/students/:id/choices',
+  asyncHandler(async (req, res) => {
+    const id = idParam(req.params.id);
+    const { choices } = studentChoicesSchema.parse(req.body);
+
+    const updatedStudent = await db.tx(async (client) => {
+      const stuRes = await client.query(
+        `select id, class_id, semester from students where id = $1 for update`,
+        [id]
+      );
+      if (stuRes.rows.length === 0) throw new HttpError(404, 'Student not found.');
+      const stu = stuRes.rows[0];
+      await applyStudentChoices(client, stu.id, stu.class_id, stu.semester, choices);
+      const [loaded] = await loadStudents('s.id = $1', [stu.id], client);
+      return loaded;
+    });
+
+    res.json(updatedStudent);
+  })
+);
+
+// ------------------------------------------------------ promote students
+
+const promotePreviewSchema = z.object({
+  promotionType: z.enum(['semester', 'year']),
+  sourceClassId: uuid,
+  sourceSemester: z.string().trim().min(1).max(30),
+  sourceAcademicYear: yearString.optional(),
+  targetClassId: uuid.optional(),
+  targetSemester: z.string().trim().min(1).max(30).optional(),
+  targetAcademicYear: yearString.optional(),
+});
+
+const promoteCommitSchema = promotePreviewSchema.extend({
+  studentIds: z.array(uuid).min(1, 'Select at least one student to promote.').max(2000),
+  keepBatch: z.boolean().optional(),
+});
+
+async function resolvePromotionPlan(
+  q: Queryable,
+  input: z.infer<typeof promotePreviewSchema>
+) {
+  const sourceClass = await requireClass(input.sourceClassId, q);
+  if (!sourceClass.semesters.includes(input.sourceSemester)) {
+    throw new HttpError(422, `${input.sourceSemester} is not one of the semesters of ${sourceClass.name}.`);
+  }
+
+  let sourceAcademicYear: string = input.sourceAcademicYear ?? '';
+  if (!sourceAcademicYear) {
+    const yearRes = await q.query(
+      `select academic_year from students
+        where class_id = $1 and semester = $2 and academic_year is not null
+        order by academic_year desc limit 1`,
+      [sourceClass.id, input.sourceSemester]
+    );
+    if (yearRes.rows[0]?.academic_year) {
+      sourceAcademicYear = String(yearRes.rows[0].academic_year);
+    } else {
+      const formRes = await q.query(
+        `select academic_year from forms where class_id = $1 and semester = $2 order by academic_year desc, created_at desc limit 1`,
+        [sourceClass.id, input.sourceSemester]
+      );
+      sourceAcademicYear = String(formRes.rows[0]?.academic_year ?? currentAcademicYear());
+    }
+  }
+
+  const warnings: string[] = [];
+  let blockedReason: string | null = null;
+  let blockedCode: string | null = null;
+  let isFinalYear = false;
+  let targetClass = sourceClass;
+  let targetSemester = '';
+  let targetAcademicYear = '';
+  const keepBatchDefault = input.promotionType === 'semester';
+
+  if (input.promotionType === 'semester') {
+    const expectedNext = nextSemesterInClass(sourceClass, input.sourceSemester);
+    targetClass = sourceClass;
+    targetAcademicYear = input.targetAcademicYear ?? sourceAcademicYear;
+    targetSemester = input.targetSemester ?? expectedNext ?? '';
+
+    if (input.targetClassId && input.targetClassId !== sourceClass.id) {
+      blockedReason = 'Semester promotion must stay within the same class.';
+      blockedCode = 'INVALID_TARGET_CLASS';
+    } else if (!expectedNext) {
+      blockedReason = `${sourceClass.name} (${input.sourceSemester}) is already the final semester of this class.`;
+      blockedCode = 'INVALID_SOURCE_SEMESTER';
+    } else if (targetSemester !== expectedNext) {
+      blockedReason = `Semester promotion from ${input.sourceSemester} must move to ${expectedNext}.`;
+      blockedCode = 'INVALID_TARGET_SEMESTER';
+    }
+    if (targetAcademicYear !== sourceAcademicYear) {
+      warnings.push(`Academic year changes from ${sourceAcademicYear} to ${targetAcademicYear}.`);
+    }
+  } else {
+    isFinalYear = isFinalYearLevel(sourceClass.level);
+    targetAcademicYear = input.targetAcademicYear ?? nextAcademicYear(sourceAcademicYear);
+    if (input.targetClassId) {
+      targetClass = await requireClass(input.targetClassId, q);
+    }
+    targetSemester = input.targetSemester ?? firstSemesterOfClass(targetClass) ?? '';
+
+    if (isFinalYear) {
+      blockedReason = `${sourceClass.name} (${sourceClass.level}) is a final-year class. Final-year students cannot be promoted automatically.`;
+      blockedCode = 'FINAL_YEAR';
+    } else if (!isSecondSemesterOfYear(sourceClass, input.sourceSemester)) {
+      blockedReason = `Year promotion is only allowed from the second semester of ${sourceClass.name}. Promote to the next semester first.`;
+      blockedCode = 'INVALID_SOURCE_SEMESTER';
+    } else if (!input.targetClassId) {
+      blockedReason = 'Select a target class for year promotion.';
+      blockedCode = 'INVALID_TARGET_CLASS';
+    } else {
+      const expectedLevel = NEXT_CLASS_LEVEL[sourceClass.level as keyof typeof NEXT_CLASS_LEVEL];
+      const expectedFirstSem = firstSemesterOfClass(targetClass);
+      if (targetClass.id === sourceClass.id) {
+        blockedReason = 'Year promotion must move students to a different target class.';
+        blockedCode = 'INVALID_TARGET_CLASS';
+      } else if (targetClass.level !== expectedLevel) {
+        blockedReason = `Year promotion from ${sourceClass.level} must move to a ${expectedLevel} class, not ${targetClass.level}.`;
+        blockedCode = 'INVALID_TARGET_CLASS';
+      } else if (!expectedFirstSem || targetSemester !== expectedFirstSem) {
+        blockedReason = `Year promotion into ${targetClass.name} must start at its first semester (${expectedFirstSem ?? 'none configured'}).`;
+        blockedCode = 'INVALID_TARGET_SEMESTER';
+      }
+      if (!blockedReason && targetClass.course !== sourceClass.course) {
+        warnings.push(`Target course (${targetClass.course}) differs from source course (${sourceClass.course}).`);
+      }
+      if (!blockedReason && targetAcademicYear === sourceAcademicYear) {
+        warnings.push(`Target academic year (${targetAcademicYear}) is the same as the source academic year.`);
+      }
+    }
+  }
+
+  const targetGroupsRes = await q.query(
+    `select distinct elective_group from subjects
+      where class_id = $1 and semester = $2 and elective_group is not null
+      order by elective_group`,
+    [targetClass.id, targetSemester]
+  );
+  const targetChoiceGroups = targetGroupsRes.rows.map((r) => String(r.elective_group));
+  if (targetChoiceGroups.length > 0 && !blockedReason) {
+    warnings.push(
+      `New choices will be required in ${targetClass.name} (${targetSemester}) for: ${targetChoiceGroups.join(', ')}.`
+    );
+  }
+
+  return {
+    sourceClass,
+    sourceAcademicYear,
+    targetClass,
+    targetSemester,
+    targetAcademicYear,
+    keepBatchDefault,
+    isFinalYear,
+    blockedReason,
+    blockedCode,
+    warnings,
+    targetChoiceGroups,
+  };
+}
+
+adminRouter.post(
+  '/students/promote/preview',
+  asyncHandler(async (req, res) => {
+    const input = promotePreviewSchema.parse(req.body);
+    const plan = await resolvePromotionPlan(db, input);
+
+    const studentsRes = await db.query(
+      `select s.id,
+              s.roll_number,
+              s.name,
+              s.batch,
+              s.attendance_percent,
+              coalesce(s.academic_year, $3) as academic_year,
+              (select count(*)::int from student_subject_choices ssc
+                where ssc.student_id = s.id and ssc.class_id = s.class_id and ssc.semester = s.semester) as choices_count,
+              (select count(*)::int from submissions sub
+                join forms f on f.id = sub.form_id
+                where sub.student_id = s.id and f.class_id = s.class_id and f.semester = s.semester and f.academic_year = coalesce(s.academic_year, $3)) as submissions_count,
+              exists (
+                select 1 from student_enrollments e
+                 where e.student_id = s.id
+                   and e.academic_year = $4
+                   and e.class_id = $5
+                   and e.semester = $6
+                   and e.status = 'promoted'
+              ) as target_already_promoted
+         from students s
+        where s.class_id = $1
+          and s.semester = $2
+          and coalesce(s.academic_year, $3) = $3
+        order by s.roll_number`,
+      [
+        plan.sourceClass.id,
+        input.sourceSemester,
+        plan.sourceAcademicYear,
+        plan.targetAcademicYear,
+        plan.targetClass.id,
+        plan.targetSemester,
+      ]
+    );
+
+    const students = studentsRes.rows.map((r) => {
+      const flags: string[] = [];
+      if (plan.isFinalYear) flags.push('Final year — cannot promote automatically');
+      if (r.target_already_promoted) flags.push('Already has a promoted record in target period');
+      const eligible = !plan.blockedReason && !r.target_already_promoted;
+      return {
+        id: String(r.id),
+        rollNumber: String(r.roll_number),
+        name: String(r.name),
+        batch: r.batch ? String(r.batch) : null,
+        attendancePercent: Number(r.attendance_percent),
+        academicYear: String(r.academic_year),
+        choicesCount: Number(r.choices_count),
+        submissionsCount: Number(r.submissions_count),
+        eligible,
+        flags,
+        defaultSelected: eligible,
+      };
+    });
+
+    res.json({
+      promotionType: input.promotionType,
+      sourceClassId: plan.sourceClass.id,
+      sourceClassName: plan.sourceClass.name,
+      sourceLevel: plan.sourceClass.level,
+      sourceSemester: input.sourceSemester,
+      sourceAcademicYear: plan.sourceAcademicYear,
+      targetClassId: plan.targetClass.id,
+      targetClassName: plan.targetClass.name,
+      targetLevel: plan.targetClass.level,
+      targetSemester: plan.targetSemester,
+      targetAcademicYear: plan.targetAcademicYear,
+      keepBatchDefault: plan.keepBatchDefault,
+      isFinalYear: plan.isFinalYear,
+      blockedReason: plan.blockedReason,
+      warnings: plan.warnings,
+      targetChoiceGroups: plan.targetChoiceGroups,
+      students,
+    });
+  })
+);
+
+adminRouter.post(
+  '/students/promote',
+  asyncHandler(async (req, res) => {
+    const input = promoteCommitSchema.parse(req.body);
+    const uniqueStudentIds = [...new Set(input.studentIds)];
+
+    const result = await db.tx(async (client) => {
+      const plan = await resolvePromotionPlan(client, input);
+      if (plan.blockedReason) {
+        throw new HttpError(422, plan.blockedReason, plan.blockedCode ?? 'PROMOTION_BLOCKED');
+      }
+      const keepBatch = input.keepBatch ?? plan.keepBatchDefault;
+
+      const lockedRes = await client.query(
+        `select id, roll_number, class_id, semester, coalesce(academic_year, $2) as academic_year,
+                batch, attendance_percent, attended_classes, total_classes
+           from students
+          where id = any($1::uuid[])
+          for update`,
+        [uniqueStudentIds, plan.sourceAcademicYear]
+      );
+      if (lockedRes.rows.length !== uniqueStudentIds.length) {
+        throw new HttpError(409, 'One or more selected students could not be found. Please reload and try again.', 'STUDENT_CHANGED');
+      }
+
+      for (const stu of lockedRes.rows) {
+        if (
+          stu.class_id !== plan.sourceClass.id ||
+          stu.semester !== input.sourceSemester ||
+          stu.academic_year !== plan.sourceAcademicYear
+        ) {
+          throw new HttpError(
+            409,
+            `Student ${stu.roll_number} is no longer in ${plan.sourceClass.name} (${input.sourceSemester}, ${plan.sourceAcademicYear}). Please refresh the preview.`,
+            'STUDENT_CHANGED'
+          );
+        }
+      }
+
+      const conflictRes = await client.query(
+        `select s.roll_number
+           from student_enrollments e
+           join students s on s.id = e.student_id
+          where e.student_id = any($1::uuid[])
+            and e.academic_year = $2
+            and e.class_id = $3
+            and e.semester = $4
+            and e.status = 'promoted'
+          limit 1`,
+        [uniqueStudentIds, plan.targetAcademicYear, plan.targetClass.id, plan.targetSemester]
+      );
+      if (conflictRes.rows.length > 0) {
+        throw new HttpError(
+          409,
+          `Student ${conflictRes.rows[0].roll_number} already has a promoted record for ${plan.targetClass.name} (${plan.targetSemester}, ${plan.targetAcademicYear}).`,
+          'DUPLICATE_ENROLLMENT'
+        );
+      }
+
+      const adminId = req.admin?.id ?? null;
+
+      // Archive each student's source enrollment. If an 'active' row already exists, mark it 'promoted' and save latest attendance.
+      for (const stu of lockedRes.rows) {
+        await client.query(
+          `insert into student_enrollments (
+             student_id, academic_year, class_id, semester, batch,
+             attendance_percent, attended_classes, total_classes,
+             status, promoted_at, promoted_to_class_id, promoted_to_semester,
+             promoted_to_academic_year, promoted_by, updated_at
+           )
+           values ($1, $2, $3, $4, $5, $6, $7, $8, 'promoted', now(), $9, $10, $11, $12, now())
+           on conflict (student_id, academic_year, class_id, semester) do update
+              set batch = excluded.batch,
+                  attendance_percent = excluded.attendance_percent,
+                  attended_classes = excluded.attended_classes,
+                  total_classes = excluded.total_classes,
+                  status = 'promoted',
+                  promoted_at = now(),
+                  promoted_to_class_id = excluded.promoted_to_class_id,
+                  promoted_to_semester = excluded.promoted_to_semester,
+                  promoted_to_academic_year = excluded.promoted_to_academic_year,
+                  promoted_by = excluded.promoted_by,
+                  updated_at = now()`,
+          [
+            stu.id,
+            stu.academic_year,
+            stu.class_id,
+            stu.semester,
+            stu.batch,
+            stu.attendance_percent,
+            stu.attended_classes,
+            stu.total_classes,
+            plan.targetClass.id,
+            plan.targetSemester,
+            plan.targetAcademicYear,
+            adminId,
+          ]
+        );
+
+        const nextBatch = keepBatch ? stu.batch : null;
+
+        await client.query(
+          `update students
+              set class_id = $2,
+                  semester = $3,
+                  academic_year = $4,
+                  batch = $5,
+                  attendance_percent = 0,
+                  attended_classes = 0,
+                  total_classes = 0,
+                  updated_at = now()
+            where id = $1`,
+          [stu.id, plan.targetClass.id, plan.targetSemester, plan.targetAcademicYear, nextBatch]
+        );
+
+        await client.query(
+          `insert into student_enrollments (
+             student_id, academic_year, class_id, semester, batch,
+             attendance_percent, attended_classes, total_classes, status, updated_at
+           )
+           values ($1, $2, $3, $4, $5, 0, 0, 0, 'active', now())
+           on conflict (student_id, academic_year, class_id, semester) do update
+              set batch = excluded.batch,
+                  attendance_percent = 0,
+                  attended_classes = 0,
+                  total_classes = 0,
+                  status = 'active',
+                  updated_at = now()`,
+          [stu.id, plan.targetAcademicYear, plan.targetClass.id, plan.targetSemester, nextBatch]
+        );
+      }
+
+      const logRes = await client.query(
+        `insert into student_promotions (
+           promotion_type, source_academic_year, source_class_id, source_semester,
+           target_academic_year, target_class_id, target_semester, promoted_count, promoted_by
+         )
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         returning id`,
+        [
+          input.promotionType,
+          plan.sourceAcademicYear,
+          plan.sourceClass.id,
+          input.sourceSemester,
+          plan.targetAcademicYear,
+          plan.targetClass.id,
+          plan.targetSemester,
+          lockedRes.rows.length,
+          adminId,
+        ]
+      );
+
+      return {
+        promotionId: String(logRes.rows[0].id),
+        promotionType: input.promotionType,
+        promotedCount: lockedRes.rows.length,
+        sourceClassName: plan.sourceClass.name,
+        sourceSemester: input.sourceSemester,
+        sourceAcademicYear: plan.sourceAcademicYear,
+        targetClassName: plan.targetClass.name,
+        targetSemester: plan.targetSemester,
+        targetAcademicYear: plan.targetAcademicYear,
+        targetChoiceGroups: plan.targetChoiceGroups,
+      };
+    });
+
+    res.json(result);
+  })
+);
+
+const optionalChoiceCell = z
+  .string()
+  .trim()
+  .max(150)
+  .nullish()
+  .transform((value) => {
+    const cleaned = value?.replace(/\s+/g, ' ').trim() ?? '';
+    return cleaned || null;
+  });
 
 const importRowSchema = z.object({
   rollNumber: z
@@ -541,6 +1303,8 @@ const importRowSchema = z.object({
   attendancePercent: z.number('Attendance must be a number.').min(0).max(100, 'Attendance cannot exceed 100.'),
   attendedClasses: z.number().int().min(0).optional(),
   totalClasses: z.number().int().min(0).optional(),
+  oeSubject: optionalChoiceCell,
+  electiveSubject: optionalChoiceCell,
 });
 
 const importSchema = z.object({
@@ -552,8 +1316,68 @@ adminRouter.post(
   asyncHandler(async (req, res) => {
     const { rows: rawRows } = importSchema.parse(req.body);
 
-    const classRows = (await db.query(`select id, name, semesters from classes`)).rows;
-    const classByName = new Map(classRows.map((c) => [String(c.name).toLowerCase(), c]));
+    const [classRowsRes, groupedSubjectsRes] = await Promise.all([
+      db.query(`select id, name, semesters from classes`),
+      db.query(
+        `select id, code, name, class_id, semester, subject_type, elective_group
+           from subjects
+          where elective_group is not null`
+      ),
+    ]);
+    const classByName = new Map(classRowsRes.rows.map((c) => [String(c.name).toLowerCase(), c]));
+
+    // Index grouped subjects by (class_id, semester, subject_type) -> distinct group key -> subjects
+    const groupsByClassSemType = new Map<string, Map<string, Array<{ id: string; code: string; name: string; electiveGroup: string }>>>();
+    for (const s of groupedSubjectsRes.rows) {
+      const key = `${s.class_id}\0${s.semester}\0${s.subject_type}`;
+      let gmap = groupsByClassSemType.get(key);
+      if (!gmap) {
+        gmap = new Map();
+        groupsByClassSemType.set(key, gmap);
+      }
+      const gkey = String(s.elective_group).toUpperCase();
+      const list = gmap.get(gkey) ?? [];
+      list.push({ id: String(s.id), code: String(s.code), name: String(s.name), electiveGroup: String(s.elective_group) });
+      gmap.set(gkey, list);
+    }
+
+    const resolveChoiceCell = (
+      classId: string,
+      className: string,
+      semester: string,
+      type: 'OE' | 'Elective',
+      rawValue: string
+    ): { ok: true; electiveGroup: string; subjectId: string } | { ok: false; error: string } => {
+      const gmap = groupsByClassSemType.get(`${classId}\0${semester}\0${type}`);
+      if (!gmap || gmap.size === 0) {
+        return { ok: false, error: `No grouped ${type} subject exists for ${className} (${semester}).` };
+      }
+      if (gmap.size > 1) {
+        const names = [...gmap.values()].map((list) => list[0].electiveGroup).sort().join(', ');
+        return {
+          ok: false,
+          error: `${className} (${semester}) has more than one ${type} choice group (${names}). Edit this student’s choices manually per group.`,
+        };
+      }
+      const [subjects] = [...gmap.values()];
+      const needle = rawValue.replace(/\s+/g, ' ').trim().toLowerCase();
+      const matches = subjects.filter(
+        (s) => s.code.toLowerCase() === needle || s.name.replace(/\s+/g, ' ').trim().toLowerCase() === needle
+      );
+      if (matches.length === 0) {
+        return {
+          ok: false,
+          error: `${type} subject "${rawValue}" was not found in group "${subjects[0].electiveGroup}" for ${className} (${semester}).`,
+        };
+      }
+      if (matches.length > 1) {
+        return {
+          ok: false,
+          error: `${type} subject "${rawValue}" matches multiple subjects in "${subjects[0].electiveGroup}". Use the subject code instead.`,
+        };
+      }
+      return { ok: true, electiveGroup: matches[0].electiveGroup, subjectId: matches[0].id };
+    };
 
     const skipped: Array<{ rowNumber: number; errors: string[] }> = [];
     const valid = new Map<string, any>(); // roll number -> row (last one wins)
@@ -566,9 +1390,22 @@ adminRouter.post(
       if (parsed.success) {
         const r = parsed.data;
         const cls = classByName.get(r.className.toLowerCase());
+        const resolvedChoices: Array<{ electiveGroup: string; subjectId: string }> = [];
+
         if (!cls) errors.push(`Class "${r.className}" does not exist.`);
         else if (!cls.semesters.includes(r.semester)) {
           errors.push(`${r.semester} is not a semester of ${cls.name}.`);
+        } else {
+          if (r.oeSubject) {
+            const resOe = resolveChoiceCell(cls.id, cls.name, r.semester, 'OE', r.oeSubject);
+            if (!resOe.ok) errors.push(resOe.error);
+            else resolvedChoices.push({ electiveGroup: resOe.electiveGroup, subjectId: resOe.subjectId });
+          }
+          if (r.electiveSubject) {
+            const resEl = resolveChoiceCell(cls.id, cls.name, r.semester, 'Elective', r.electiveSubject);
+            if (!resEl.ok) errors.push(resEl.error);
+            else resolvedChoices.push({ electiveGroup: resEl.electiveGroup, subjectId: resEl.subjectId });
+          }
         }
         const total = r.totalClasses ?? 150;
         const attended = r.attendedClasses ?? Math.round((r.attendancePercent / 100) * total);
@@ -586,6 +1423,7 @@ adminRouter.post(
             percent: r.attendancePercent,
             attended,
             total,
+            resolvedChoices,
           });
         }
       }
@@ -606,76 +1444,152 @@ adminRouter.post(
     }> = [];
 
     if (valid.size > 0) {
-      const list = [...valid.values()];
-      const existingRes = await db.query(`select roll_number from students where roll_number = any($1::text[])`, [
-        list.map((r) => r.rollNumber),
-      ]);
-      const existingRolls = new Set<string>(existingRes.rows.map((r) => r.roll_number));
+      let list = [...valid.values()];
+      const existingRes = await db.query(
+        `select s.id,
+                s.roll_number,
+                s.class_id,
+                s.semester,
+                exists (
+                  select 1 from submissions sub
+                  join forms f on f.id = sub.form_id
+                 where sub.student_id = s.id and f.class_id = s.class_id and f.semester = s.semester
+                ) as choices_locked
+           from students s
+          where s.roll_number = any($1::text[])`,
+        [list.map((r) => r.rollNumber)]
+      );
+      const existingByRoll = new Map<string, { id: string; classId: string; semester: string; choicesLocked: boolean }>(
+        existingRes.rows.map((r) => [
+          String(r.roll_number),
+          { id: String(r.id), classId: String(r.class_id), semester: String(r.semester), choicesLocked: Boolean(r.choices_locked) },
+        ])
+      );
+
+      // Block changing choices for any student who already submitted feedback for that form.
+      const existingLockedIds = [...existingByRoll.values()].filter((s) => s.choicesLocked).map((s) => s.id);
+      const existingChoicesByStudentGroup = new Map<string, string>();
+      if (existingLockedIds.length > 0) {
+        const chRes = await db.query(
+          `select student_id, class_id, semester, elective_group, subject_id
+             from student_subject_choices
+            where student_id = any($1::uuid[])`,
+          [existingLockedIds]
+        );
+        for (const ch of chRes.rows) {
+          existingChoicesByStudentGroup.set(
+            `${ch.student_id}\0${ch.class_id}\0${ch.semester}\0${String(ch.elective_group).toUpperCase()}`,
+            String(ch.subject_id)
+          );
+        }
+      }
+
+      const allowedList: any[] = [];
+      for (const row of list) {
+        const existing = existingByRoll.get(row.rollNumber);
+        if (existing && existing.choicesLocked && row.resolvedChoices.length > 0) {
+          const wouldChange = row.resolvedChoices.some((c: { electiveGroup: string; subjectId: string }) => {
+            const key = `${existing.id}\0${row.classId}\0${row.semester}\0${c.electiveGroup.toUpperCase()}`;
+            return existingChoicesByStudentGroup.get(key) !== c.subjectId;
+          });
+          if (wouldChange) {
+            skipped.push({
+              rowNumber: row.rowNumber,
+              errors: ['This student has already submitted feedback for this form, so their elective choices cannot be changed.'],
+            });
+            valid.delete(row.rollNumber);
+            continue;
+          }
+        }
+        allowedList.push(row);
+      }
+      list = allowedList;
+
+      const existingRolls = new Set<string>(existingByRoll.keys());
       const newRows = list.filter((r) => !existingRolls.has(r.rollNumber));
 
       // Only new students get a generated password and a hash. Existing students keep theirs.
       const tempPasswords = await createTempPasswords(newRows);
       const passwordHashes = list.map((r) => tempPasswords.get(r.rollNumber)?.hash ?? 'unused');
 
-      const batchAssignmentRows = await db.query(
-        `select distinct s.class_id
-           from assignments a
-           join subjects s on s.id = a.subject_id
-          where a.batch is not null
-            and s.class_id = any($1::uuid[])`,
-        [[...new Set(list.map((r) => r.classId))]]
-      );
-      const classesWithBatches = new Set(batchAssignmentRows.rows.map((r) => r.class_id));
-      for (const row of list) {
-        if (row.batch === null && classesWithBatches.has(row.classId)) {
-          warnings.push({
-            rowNumber: row.rowNumber,
-            rollNumber: row.rollNumber,
-            message: `${row.className} has batch-specific assignments, but this student has no batch.`,
-          });
-        }
-      }
-
-      // Commit the import only after the one-time login sheet can be prepared.
-      updatedCount = await db.tx(async (client) => {
-        const result = await client.query<{ roll_number: string; inserted: boolean }>(
-          `insert into students
-             (roll_number, name, class_id, semester, batch, attendance_percent, attended_classes, total_classes,
-              password_hash, must_change_password)
-           select t.roll, t.name, t.class_id, t.semester, t.batch, t.pct, t.attended, t.total, t.password_hash, true
-             from unnest($1::text[], $2::text[], $3::uuid[], $4::text[], $5::text[], $6::numeric[], $7::int[], $8::int[], $9::text[])
-                  as t(roll, name, class_id, semester, batch, pct, attended, total, password_hash)
-           on conflict (roll_number) do update
-              set name = excluded.name,
-                  class_id = excluded.class_id,
-                  semester = excluded.semester,
-                  batch = excluded.batch,
-                  attendance_percent = excluded.attendance_percent,
-                  attended_classes = excluded.attended_classes,
-                  total_classes = excluded.total_classes,
-                  updated_at = now()
-           returning roll_number, (xmax = 0) as inserted`,
-          [
-            list.map((r) => r.rollNumber),
-            list.map((r) => r.name),
-            list.map((r) => r.classId),
-            list.map((r) => r.semester),
-            list.map((r) => r.batch),
-            list.map((r) => r.percent),
-            list.map((r) => r.attended),
-            list.map((r) => r.total),
-            passwordHashes,
-          ]
+      if (list.length > 0) {
+        const batchAssignmentRows = await db.query(
+          `select distinct s.class_id
+             from assignments a
+             join subjects s on s.id = a.subject_id
+            where a.batch is not null
+              and s.class_id = any($1::uuid[])`,
+          [[...new Set(list.map((r) => r.classId))]]
         );
-        const insertedStudents = result.rows.filter((r) => r.inserted).map(({ roll_number }) => {
-          const row = valid.get(roll_number);
-          const generated = tempPasswords.get(roll_number);
-          if (!row || !generated) {
-            throw new HttpError(409, 'Student records changed during the import. Please retry.');
+        const classesWithBatches = new Set(batchAssignmentRows.rows.map((r) => r.class_id));
+        for (const row of list) {
+          if (row.batch === null && classesWithBatches.has(row.classId)) {
+            warnings.push({
+              rowNumber: row.rowNumber,
+              rollNumber: row.rollNumber,
+              message: `${row.className} has batch-specific assignments, but this student has no batch.`,
+            });
           }
-          return { row, tempPassword: generated.tempPassword };
-        });
-        if (insertedStudents.length === 0) return result.rows.length;
+        }
+
+        // Commit the import only after the one-time login sheet can be prepared.
+        updatedCount = await db.tx(async (client) => {
+          const result = await client.query<{ id: string; roll_number: string; inserted: boolean }>(
+            `insert into students
+               (roll_number, name, class_id, semester, batch, attendance_percent, attended_classes, total_classes,
+                password_hash, must_change_password)
+             select t.roll, t.name, t.class_id, t.semester, t.batch, t.pct, t.attended, t.total, t.password_hash, true
+               from unnest($1::text[], $2::text[], $3::uuid[], $4::text[], $5::text[], $6::numeric[], $7::int[], $8::int[], $9::text[])
+                    as t(roll, name, class_id, semester, batch, pct, attended, total, password_hash)
+             on conflict (roll_number) do update
+                set name = excluded.name,
+                    class_id = excluded.class_id,
+                    semester = excluded.semester,
+                    batch = excluded.batch,
+                    attendance_percent = excluded.attendance_percent,
+                    attended_classes = excluded.attended_classes,
+                    total_classes = excluded.total_classes,
+                    updated_at = now()
+             returning id, roll_number, (xmax = 0) as inserted`,
+            [
+              list.map((r) => r.rollNumber),
+              list.map((r) => r.name),
+              list.map((r) => r.classId),
+              list.map((r) => r.semester),
+              list.map((r) => r.batch),
+              list.map((r) => r.percent),
+              list.map((r) => r.attended),
+              list.map((r) => r.total),
+              passwordHashes,
+            ]
+          );
+
+          // Upsert only non-blank elective/OE choices. Blank cells never erase existing choices.
+          const idByRoll = new Map(result.rows.map((r) => [r.roll_number, r.id]));
+          for (const row of list) {
+            if (!row.resolvedChoices || row.resolvedChoices.length === 0) continue;
+            const studentId = idByRoll.get(row.rollNumber);
+            if (!studentId) continue;
+            for (const ch of row.resolvedChoices as Array<{ electiveGroup: string; subjectId: string }>) {
+              await client.query(
+                `insert into student_subject_choices (student_id, class_id, semester, elective_group, subject_id, updated_at)
+                 values ($1, $2, $3, $4, $5, now())
+                 on conflict (student_id, class_id, semester, upper(elective_group))
+                 do update set subject_id = excluded.subject_id, elective_group = excluded.elective_group, updated_at = now()`,
+                [studentId, row.classId, row.semester, ch.electiveGroup, ch.subjectId]
+              );
+            }
+          }
+
+          const insertedStudents = result.rows.filter((r) => r.inserted).map(({ roll_number }) => {
+            const row = valid.get(roll_number);
+            const generated = tempPasswords.get(roll_number);
+            if (!row || !generated) {
+              throw new HttpError(409, 'Student records changed during the import. Please retry.');
+            }
+            return { row, tempPassword: generated.tempPassword };
+          });
+          if (insertedStudents.length === 0) return result.rows.length;
 
         // The minimum attendance of the newest form for each new student's class + semester.
         const classIds = [...new Set(insertedStudents.map(({ row }) => row.classId))];
@@ -704,8 +1618,9 @@ adminRouter.post(
             minAttendance: minByClassSemester.get(`${row.classId}\u0000${row.semester}`) ?? null,
           });
         }
-        return result.rows.length - insertedStudents.length;
-      });
+          return result.rows.length - insertedStudents.length;
+        });
+      }
     }
 
     res.setHeader('Cache-Control', 'no-store');
