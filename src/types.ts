@@ -43,6 +43,8 @@ export interface AcademicClass {
   course: string;
   division: string;
   semesters: string[];
+  active?: boolean;
+  minAttendance?: number;
 }
 
 export interface Subject {
@@ -442,6 +444,78 @@ export interface StudentImportRow {
   electiveSubject?: string;
   valid: boolean;
   errors: string[];
+}
+
+export interface StudentChoiceImportRowInput {
+  rowNumber: number;
+  rollNumber: string;
+  groupName: string;
+  subjectName: string;
+}
+
+export type StudentChoiceImportRowStatus = 'ready' | 'unchanged' | 'locked' | 'error';
+
+export interface StudentChoiceImportRowResult {
+  rowNumber: number;
+  rollNumber: string;
+  studentName: string | null;
+  className: string | null;
+  semester: string | null;
+  groupName: string;
+  subjectName: string;
+  resolvedSubjectCode: string | null;
+  resolvedSubjectName: string | null;
+  status: StudentChoiceImportRowStatus;
+  errors: string[];
+}
+
+export interface StudentChoiceImportPreviewPayload {
+  summary: {
+    totalRows: number;
+    readyRows: number;
+    unchangedRows: number;
+    lockedRows: number;
+    errorRows: number;
+  };
+  rows: StudentChoiceImportRowResult[];
+}
+
+export interface StudentChoiceImportCommitPayload extends StudentChoiceImportPreviewPayload {
+  updatedCount: number;
+  skippedCount: number;
+}
+
+export interface BulkFormPreviewRow {
+  classId: string;
+  className: string;
+  level: ClassLevel;
+  course: string;
+  semester: string;
+  minAttendance: number;
+  minAttendanceSource: 'class' | 'latest_form' | 'default';
+  hasActiveTeacher: boolean;
+  action: 'create' | 'skip';
+  reason: string | null;
+}
+
+export interface BulkFormPreviewPayload {
+  academicYear: string;
+  openDate: string;
+  closeDate: string;
+  status: FormStatus;
+  summary: {
+    totalTargets: number;
+    createCount: number;
+    skipCount: number;
+  };
+  rows: BulkFormPreviewRow[];
+}
+
+export interface BulkFormCommitPayload {
+  createdCount: number;
+  skippedCount: number;
+  createdForms: EvaluationForm[];
+  skipped: Array<{ className: string; semester: string; reason: string }>;
 }
 
 export interface StudentPromotionPreviewRow {

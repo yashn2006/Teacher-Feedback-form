@@ -26,6 +26,7 @@ import {
   nextAcademicYear,
   nextSemesterInClass,
 } from '../../shared/studentPromotion';
+import { findBmsMajorMinorConflict } from '../../shared/bmsElectives';
 
 export const adminRouter = Router();
 adminRouter.use(requireAdmin);
@@ -191,6 +192,9 @@ const classJson = (r: any) => ({
   course: r.course,
   division: r.division,
   semesters: r.semesters,
+  active: r.active === undefined || r.active === null ? true : Boolean(r.active),
+  minAttendance:
+    r.min_attendance === undefined || r.min_attendance === null ? 75 : Number(r.min_attendance),
 });
 const subjectJson = (r: any) => ({
   id: r.id,
@@ -680,7 +684,8 @@ async function applyStudentChoices(
   choices: Array<{ electiveGroup: string; subjectId: string | null }>
 ) {
   if (choices.length === 0) return;
-  const [existingChoicesRes, lockedRes, subjectsRes] = await Promise.all([
+  const [clsRes, existingChoicesRes, lockedRes, subjectsRes] = await Promise.all([
+    client.query(`select name, course from classes where id = $1`, [classId]),
     client.query(
       `select elective_group, subject_id from student_subject_choices
         where student_id = $1 and class_id = $2 and semester = $3`,
@@ -695,18 +700,23 @@ async function applyStudentChoices(
       [studentId, classId, semester]
     ),
     client.query(
-      `select id, elective_group from subjects where class_id = $1 and semester = $2 and elective_group is not null`,
+      `select id, name, elective_group from subjects where class_id = $1 and semester = $2 and elective_group is not null`,
       [classId, semester]
     ),
   ]);
 
+  const cls = clsRes.rows[0] ?? { name: '', course: '' };
   const currentByGroup = new Map<string, string>();
   for (const row of existingChoicesRes.rows) {
     currentByGroup.set(String(row.elective_group).toUpperCase(), String(row.subject_id));
   }
-  const subjectsById = new Map<string, { id: string; electiveGroup: string }>();
+  const subjectsById = new Map<string, { id: string; name: string; electiveGroup: string }>();
   for (const row of subjectsRes.rows) {
-    subjectsById.set(String(row.id), { id: String(row.id), electiveGroup: String(row.elective_group) });
+    subjectsById.set(String(row.id), {
+      id: String(row.id),
+      name: String(row.name),
+      electiveGroup: String(row.elective_group),
+    });
   }
 
   const hasChange = choices.some((c) => {
@@ -721,6 +731,36 @@ async function applyStudentChoices(
     );
   }
 
+  // Validate group membership first and compute the resulting set of choices for BMS rules.
+  const resultingByGroup = new Map<string, { electiveGroup: string; subjectName: string }>();
+  for (const row of existingChoicesRes.rows) {
+    const sub = subjectsById.get(String(row.subject_id));
+    if (!sub) continue;
+    resultingByGroup.set(String(row.elective_group).toUpperCase(), {
+      electiveGroup: sub.electiveGroup,
+      subjectName: sub.name,
+    });
+  }
+
+  for (const choice of choices) {
+    const cleanGroup = choice.electiveGroup.replace(/\s+/g, ' ').trim();
+    const groupKey = cleanGroup.toUpperCase();
+    if (choice.subjectId === null) {
+      resultingByGroup.delete(groupKey);
+      continue;
+    }
+    const sub = subjectsById.get(choice.subjectId);
+    if (!sub || sub.electiveGroup.toUpperCase() !== groupKey) {
+      throw new HttpError(422, `Selected subject does not belong to group "${cleanGroup}" for this student’s class and semester.`);
+    }
+    resultingByGroup.set(groupKey, { electiveGroup: sub.electiveGroup, subjectName: sub.name });
+  }
+
+  const bmsConflict = findBmsMajorMinorConflict(cls, [...resultingByGroup.values()]);
+  if (bmsConflict) {
+    throw new HttpError(422, bmsConflict.message, 'BMS_MAJOR_MINOR_CONFLICT');
+  }
+
   for (const choice of choices) {
     const cleanGroup = choice.electiveGroup.replace(/\s+/g, ' ').trim();
     const groupKey = cleanGroup.toUpperCase();
@@ -732,10 +772,7 @@ async function applyStudentChoices(
       );
       continue;
     }
-    const sub = subjectsById.get(choice.subjectId);
-    if (!sub || sub.electiveGroup.toUpperCase() !== groupKey) {
-      throw new HttpError(422, `Selected subject does not belong to group "${cleanGroup}" for this student’s class and semester.`);
-    }
+    const sub = subjectsById.get(choice.subjectId)!;
     await client.query(
       `insert into student_subject_choices (student_id, class_id, semester, elective_group, subject_id, updated_at)
        values ($1, $2, $3, $4, $5, now())
@@ -1347,7 +1384,7 @@ adminRouter.post(
       semester: string,
       type: 'OE' | 'Elective',
       rawValue: string
-    ): { ok: true; electiveGroup: string; subjectId: string } | { ok: false; error: string } => {
+    ): { ok: true; electiveGroup: string; subjectId: string; subjectName: string } | { ok: false; error: string } => {
       const gmap = groupsByClassSemType.get(`${classId}\0${semester}\0${type}`);
       if (!gmap || gmap.size === 0) {
         return { ok: false, error: `No grouped ${type} subject exists for ${className} (${semester}).` };
@@ -1376,7 +1413,12 @@ adminRouter.post(
           error: `${type} subject "${rawValue}" matches multiple subjects in "${subjects[0].electiveGroup}". Use the subject code instead.`,
         };
       }
-      return { ok: true, electiveGroup: matches[0].electiveGroup, subjectId: matches[0].id };
+      return {
+        ok: true,
+        electiveGroup: matches[0].electiveGroup,
+        subjectId: matches[0].id,
+        subjectName: matches[0].name,
+      };
     };
 
     const skipped: Array<{ rowNumber: number; errors: string[] }> = [];
@@ -1390,7 +1432,7 @@ adminRouter.post(
       if (parsed.success) {
         const r = parsed.data;
         const cls = classByName.get(r.className.toLowerCase());
-        const resolvedChoices: Array<{ electiveGroup: string; subjectId: string }> = [];
+        const resolvedChoices: Array<{ electiveGroup: string; subjectId: string; subjectName: string }> = [];
 
         if (!cls) errors.push(`Class "${r.className}" does not exist.`);
         else if (!cls.semesters.includes(r.semester)) {
@@ -1399,12 +1441,16 @@ adminRouter.post(
           if (r.oeSubject) {
             const resOe = resolveChoiceCell(cls.id, cls.name, r.semester, 'OE', r.oeSubject);
             if (!resOe.ok) errors.push(resOe.error);
-            else resolvedChoices.push({ electiveGroup: resOe.electiveGroup, subjectId: resOe.subjectId });
+            else resolvedChoices.push({ electiveGroup: resOe.electiveGroup, subjectId: resOe.subjectId, subjectName: resOe.subjectName });
           }
           if (r.electiveSubject) {
             const resEl = resolveChoiceCell(cls.id, cls.name, r.semester, 'Elective', r.electiveSubject);
             if (!resEl.ok) errors.push(resEl.error);
-            else resolvedChoices.push({ electiveGroup: resEl.electiveGroup, subjectId: resEl.subjectId });
+            else resolvedChoices.push({ electiveGroup: resEl.electiveGroup, subjectId: resEl.subjectId, subjectName: resEl.subjectName });
+          }
+          if (resolvedChoices.length > 0) {
+            const conflict = findBmsMajorMinorConflict(cls, resolvedChoices);
+            if (conflict) errors.push(conflict.message);
           }
         }
         const total = r.totalClasses ?? 150;
@@ -1418,6 +1464,7 @@ adminRouter.post(
             name: r.name,
             classId: cls!.id,
             className: cls!.name,
+            course: cls!.course,
             semester: r.semester,
             batch: r.batch,
             percent: r.attendancePercent,
@@ -1466,21 +1513,30 @@ adminRouter.post(
         ])
       );
 
-      // Block changing choices for any student who already submitted feedback for that form.
-      const existingLockedIds = [...existingByRoll.values()].filter((s) => s.choicesLocked).map((s) => s.id);
+      // Block changing choices for submitted students AND stop BMS Major/Minor conflicts against existing saved choices.
+      const existingWithChoicesIds = [...existingByRoll.values()].map((s) => s.id);
       const existingChoicesByStudentGroup = new Map<string, string>();
-      if (existingLockedIds.length > 0) {
+      const existingChoiceObjectsByStudent = new Map<string, Array<{ electiveGroup: string; subjectName: string }>>();
+      if (existingWithChoicesIds.length > 0) {
         const chRes = await db.query(
-          `select student_id, class_id, semester, elective_group, subject_id
-             from student_subject_choices
-            where student_id = any($1::uuid[])`,
-          [existingLockedIds]
+          `select ssc.student_id, ssc.class_id, ssc.semester, ssc.elective_group, ssc.subject_id, sub.name as subject_name
+             from student_subject_choices ssc
+             join subjects sub on sub.id = ssc.subject_id
+            where ssc.student_id = any($1::uuid[])`,
+          [existingWithChoicesIds]
         );
         for (const ch of chRes.rows) {
           existingChoicesByStudentGroup.set(
             `${ch.student_id}\0${ch.class_id}\0${ch.semester}\0${String(ch.elective_group).toUpperCase()}`,
             String(ch.subject_id)
           );
+          const sKey = `${ch.student_id}\0${ch.class_id}\0${ch.semester}`;
+          const existingList = existingChoiceObjectsByStudent.get(sKey) ?? [];
+          existingList.push({
+            electiveGroup: String(ch.elective_group),
+            subjectName: String(ch.subject_name),
+          });
+          existingChoiceObjectsByStudent.set(sKey, existingList);
         }
       }
 
@@ -1497,6 +1553,20 @@ adminRouter.post(
               rowNumber: row.rowNumber,
               errors: ['This student has already submitted feedback for this form, so their elective choices cannot be changed.'],
             });
+            valid.delete(row.rollNumber);
+            continue;
+          }
+        }
+        if (existing && row.resolvedChoices.length > 0) {
+          const merged = new Map<string, { electiveGroup: string; subjectName: string }>();
+          const prev = existingChoiceObjectsByStudent.get(`${existing.id}\0${row.classId}\0${row.semester}`) ?? [];
+          for (const p of prev) merged.set(p.electiveGroup.toUpperCase(), p);
+          for (const ch of row.resolvedChoices as Array<{ electiveGroup: string; subjectName: string }>) {
+            merged.set(ch.electiveGroup.toUpperCase(), { electiveGroup: ch.electiveGroup, subjectName: ch.subjectName });
+          }
+          const conflict = findBmsMajorMinorConflict({ name: row.className, course: row.course }, [...merged.values()]);
+          if (conflict) {
+            skipped.push({ rowNumber: row.rowNumber, errors: [conflict.message] });
             valid.delete(row.rollNumber);
             continue;
           }
@@ -1646,6 +1716,438 @@ adminRouter.post(
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({ rollNumber: rows[0].roll_number, name: rows[0].name, tempPassword });
+  })
+);
+
+// ---------------------------------------------------- standalone choices upload
+
+const choiceImportRowSchema = z.object({
+  rowNumber: z.number().int().min(1).optional(),
+  rollNumber: z
+    .string()
+    .trim()
+    .min(1, 'Roll number is missing.')
+    .transform(normalizeRollNumber),
+  groupName: z
+    .string()
+    .trim()
+    .min(1, 'Group name is missing.')
+    .max(50, 'Group name is too long.')
+    .transform((v) => v.replace(/\s+/g, ' ').trim()),
+  subjectName: z
+    .string()
+    .trim()
+    .min(1, 'Subject name is missing.')
+    .max(150, 'Subject name is too long.')
+    .transform((v) => v.replace(/\s+/g, ' ').trim()),
+});
+
+const choiceImportRequestSchema = z.object({
+  rows: z.array(z.record(z.string(), z.unknown())).min(1, 'Upload contains no rows.').max(2000),
+});
+
+interface EvaluatedChoiceRow {
+  rowNumber: number;
+  rollNumber: string;
+  studentId: string | null;
+  studentName: string | null;
+  classId: string | null;
+  className: string | null;
+  course: string | null;
+  semester: string | null;
+  groupName: string;
+  resolvedGroupName: string | null;
+  subjectName: string;
+  resolvedSubjectId: string | null;
+  resolvedSubjectCode: string | null;
+  resolvedSubjectName: string | null;
+  status: 'ready' | 'unchanged' | 'locked' | 'error';
+  errors: string[];
+}
+
+async function evaluateChoiceImportRows(
+  q: Queryable,
+  rawRows: Array<Record<string, unknown>>,
+  forUpdate = false
+) {
+  const parsedRows = rawRows.map((raw, idx) => {
+    const rowNumber = typeof raw.rowNumber === 'number' ? raw.rowNumber : idx + 1;
+    return { rowNumber, parsed: choiceImportRowSchema.safeParse(raw), raw };
+  });
+
+  const rollNumbers = [
+    ...new Set(
+      parsedRows
+        .filter((r) => r.parsed.success)
+        .map((r) => (r.parsed as { success: true; data: z.infer<typeof choiceImportRowSchema> }).data.rollNumber)
+    ),
+  ];
+
+  const studentsByRoll = new Map<
+    string,
+    {
+      id: string;
+      rollNumber: string;
+      name: string;
+      classId: string;
+      className: string;
+      course: string;
+      semester: string;
+      choicesLocked: boolean;
+    }
+  >();
+
+  if (rollNumbers.length > 0) {
+    const lockClause = forUpdate ? 'for update of s' : '';
+    const stuRes = await q.query(
+      `select s.id, s.roll_number, s.name, s.class_id, s.semester,
+              c.name as class_name, c.course,
+              exists (
+                select 1 from submissions sub
+                join forms f on f.id = sub.form_id
+               where sub.student_id = s.id and f.class_id = s.class_id and f.semester = s.semester
+              ) as choices_locked
+         from students s
+         join classes c on c.id = s.class_id
+        where s.roll_number = any($1::text[])
+        ${lockClause}`,
+      [rollNumbers]
+    );
+    for (const r of stuRes.rows) {
+      studentsByRoll.set(String(r.roll_number), {
+        id: String(r.id),
+        rollNumber: String(r.roll_number),
+        name: String(r.name),
+        classId: String(r.class_id),
+        className: String(r.class_name),
+        course: String(r.course),
+        semester: String(r.semester),
+        choicesLocked: Boolean(r.choices_locked),
+      });
+    }
+  }
+
+  const studentIds = [...studentsByRoll.values()].map((s) => s.id);
+  const classIds = [...new Set([...studentsByRoll.values()].map((s) => s.classId))];
+
+  const subjectsByClassSemGroup = new Map<
+    string,
+    Array<{ id: string; code: string; name: string; electiveGroup: string }>
+  >();
+  if (classIds.length > 0) {
+    const subRes = await q.query(
+      `select id, code, name, class_id, semester, elective_group
+         from subjects
+        where class_id = any($1::uuid[]) and elective_group is not null`,
+      [classIds]
+    );
+    for (const s of subRes.rows) {
+      const key = `${s.class_id}\0${s.semester}\0${String(s.elective_group).replace(/\s+/g, ' ').trim().toUpperCase()}`;
+      const list = subjectsByClassSemGroup.get(key) ?? [];
+      list.push({
+        id: String(s.id),
+        code: String(s.code),
+        name: String(s.name),
+        electiveGroup: String(s.elective_group),
+      });
+      subjectsByClassSemGroup.set(key, list);
+    }
+  }
+
+  const savedChoicesByStudent = new Map<
+    string,
+    Map<string, { electiveGroup: string; subjectId: string; subjectName: string }>
+  >();
+  if (studentIds.length > 0) {
+    const chRes = await q.query(
+      `select ssc.student_id, ssc.class_id, ssc.semester, ssc.elective_group, ssc.subject_id, sub.name as subject_name
+         from student_subject_choices ssc
+         join subjects sub on sub.id = ssc.subject_id
+        where ssc.student_id = any($1::uuid[])`,
+      [studentIds]
+    );
+    for (const ch of chRes.rows) {
+      const sKey = `${ch.student_id}\0${ch.class_id}\0${ch.semester}`;
+      const gMap = savedChoicesByStudent.get(sKey) ?? new Map();
+      gMap.set(String(ch.elective_group).replace(/\s+/g, ' ').trim().toUpperCase(), {
+        electiveGroup: String(ch.elective_group),
+        subjectId: String(ch.subject_id),
+        subjectName: String(ch.subject_name),
+      });
+      savedChoicesByStudent.set(sKey, gMap);
+    }
+  }
+
+  // Track duplicates per (rollNumber, groupName) inside the same file.
+  const rowCountsByKey = new Map<string, number>();
+  for (const item of parsedRows) {
+    if (!item.parsed.success) continue;
+    const key = `${item.parsed.data.rollNumber}\0${item.parsed.data.groupName.toUpperCase()}`;
+    rowCountsByKey.set(key, (rowCountsByKey.get(key) ?? 0) + 1);
+  }
+
+  const evaluated: EvaluatedChoiceRow[] = parsedRows.map(({ rowNumber, parsed, raw }) => {
+    if (!parsed.success) {
+      return {
+        rowNumber,
+        rollNumber: String(raw.rollNumber ?? '').trim(),
+        studentId: null,
+        studentName: null,
+        classId: null,
+        className: null,
+        course: null,
+        semester: null,
+        groupName: String(raw.groupName ?? '').trim(),
+        resolvedGroupName: null,
+        subjectName: String(raw.subjectName ?? '').trim(),
+        resolvedSubjectId: null,
+        resolvedSubjectCode: null,
+        resolvedSubjectName: null,
+        status: 'error',
+        errors: parsed.error.issues.map((i) => i.message),
+      };
+    }
+
+    const { rollNumber, groupName, subjectName } = parsed.data;
+    const dupKey = `${rollNumber}\0${groupName.toUpperCase()}`;
+    const student = studentsByRoll.get(rollNumber);
+    if (!student) {
+      return {
+        rowNumber,
+        rollNumber,
+        studentId: null,
+        studentName: null,
+        classId: null,
+        className: null,
+        course: null,
+        semester: null,
+        groupName,
+        resolvedGroupName: null,
+        subjectName,
+        resolvedSubjectId: null,
+        resolvedSubjectCode: null,
+        resolvedSubjectName: null,
+        status: 'error',
+        errors: [`Student with roll number "${rollNumber}" was not found.`],
+      };
+    }
+
+    const errors: string[] = [];
+    if ((rowCountsByKey.get(dupKey) ?? 0) > 1) {
+      errors.push(`Duplicate row for ${rollNumber} in group "${groupName}". Keep only one row per student and group.`);
+    }
+
+    const gKey = `${student.classId}\0${student.semester}\0${groupName.toUpperCase()}`;
+    const groupSubjects = subjectsByClassSemGroup.get(gKey);
+    let resolvedSubject: { id: string; code: string; name: string; electiveGroup: string } | null = null;
+
+    if (!groupSubjects || groupSubjects.length === 0) {
+      errors.push(`Choice group "${groupName}" does not exist for ${student.className} (${student.semester}).`);
+    } else {
+      const needle = subjectName.toLowerCase();
+      const matches = groupSubjects.filter(
+        (s) => s.code.toLowerCase() === needle || s.name.replace(/\s+/g, ' ').trim().toLowerCase() === needle
+      );
+      if (matches.length === 0) {
+        errors.push(`Subject "${subjectName}" was not found in group "${groupSubjects[0].electiveGroup}" for ${student.className} (${student.semester}).`);
+      } else if (matches.length > 1) {
+        errors.push(`Subject "${subjectName}" matches multiple subjects in "${groupSubjects[0].electiveGroup}". Use the subject code.`);
+      } else {
+        resolvedSubject = matches[0];
+      }
+    }
+
+    if (errors.length > 0 || !resolvedSubject) {
+      return {
+        rowNumber,
+        rollNumber,
+        studentId: student.id,
+        studentName: student.name,
+        classId: student.classId,
+        className: student.className,
+        course: student.course,
+        semester: student.semester,
+        groupName,
+        resolvedGroupName: groupSubjects?.[0]?.electiveGroup ?? null,
+        subjectName,
+        resolvedSubjectId: null,
+        resolvedSubjectCode: null,
+        resolvedSubjectName: null,
+        status: 'error',
+        errors,
+      };
+    }
+
+    const savedMap = savedChoicesByStudent.get(`${student.id}\0${student.classId}\0${student.semester}`);
+    const saved = savedMap?.get(resolvedSubject.electiveGroup.replace(/\s+/g, ' ').trim().toUpperCase());
+    if (saved && saved.subjectId === resolvedSubject.id) {
+      return {
+        rowNumber,
+        rollNumber,
+        studentId: student.id,
+        studentName: student.name,
+        classId: student.classId,
+        className: student.className,
+        course: student.course,
+        semester: student.semester,
+        groupName,
+        resolvedGroupName: resolvedSubject.electiveGroup,
+        subjectName,
+        resolvedSubjectId: resolvedSubject.id,
+        resolvedSubjectCode: resolvedSubject.code,
+        resolvedSubjectName: resolvedSubject.name,
+        status: 'unchanged',
+        errors: [],
+      };
+    }
+
+    if (student.choicesLocked) {
+      return {
+        rowNumber,
+        rollNumber,
+        studentId: student.id,
+        studentName: student.name,
+        classId: student.classId,
+        className: student.className,
+        course: student.course,
+        semester: student.semester,
+        groupName,
+        resolvedGroupName: resolvedSubject.electiveGroup,
+        subjectName,
+        resolvedSubjectId: resolvedSubject.id,
+        resolvedSubjectCode: resolvedSubject.code,
+        resolvedSubjectName: resolvedSubject.name,
+        status: 'locked',
+        errors: ['This student has already submitted feedback for this form, so their choices cannot be changed.'],
+      };
+    }
+
+    return {
+      rowNumber,
+      rollNumber,
+      studentId: student.id,
+      studentName: student.name,
+      classId: student.classId,
+      className: student.className,
+      course: student.course,
+      semester: student.semester,
+      groupName,
+      resolvedGroupName: resolvedSubject.electiveGroup,
+      subjectName,
+      resolvedSubjectId: resolvedSubject.id,
+      resolvedSubjectCode: resolvedSubject.code,
+      resolvedSubjectName: resolvedSubject.name,
+      status: 'ready',
+      errors: [],
+    };
+  });
+
+  // Check BMS Major/Minor same-area conflicts combining saved choices + ready rows per student.
+  const readyByStudent = new Map<string, EvaluatedChoiceRow[]>();
+  for (const row of evaluated) {
+    if (row.status !== 'ready' || !row.studentId) continue;
+    const list = readyByStudent.get(row.studentId) ?? [];
+    list.push(row);
+    readyByStudent.set(row.studentId, list);
+  }
+  for (const [studentId, rows] of readyByStudent.entries()) {
+    const first = rows[0];
+    const merged = new Map<string, { electiveGroup: string; subjectName: string }>();
+    const saved = savedChoicesByStudent.get(`${studentId}\0${first.classId}\0${first.semester}`);
+    if (saved) {
+      for (const [k, v] of saved.entries()) merged.set(k, { electiveGroup: v.electiveGroup, subjectName: v.subjectName });
+    }
+    for (const r of rows) {
+      if (!r.resolvedGroupName || !r.resolvedSubjectName) continue;
+      merged.set(r.resolvedGroupName.replace(/\s+/g, ' ').trim().toUpperCase(), {
+        electiveGroup: r.resolvedGroupName,
+        subjectName: r.resolvedSubjectName,
+      });
+    }
+    const conflict = findBmsMajorMinorConflict(
+      { name: first.className, course: first.course },
+      [...merged.values()]
+    );
+    if (conflict) {
+      for (const r of rows) {
+        r.status = 'error';
+        r.errors.push(conflict.message);
+      }
+    }
+  }
+
+  const publicRows = evaluated.map((r) => ({
+    rowNumber: r.rowNumber,
+    rollNumber: r.rollNumber,
+    studentName: r.studentName,
+    className: r.className,
+    semester: r.semester,
+    groupName: r.groupName,
+    subjectName: r.subjectName,
+    resolvedSubjectCode: r.resolvedSubjectCode,
+    resolvedSubjectName: r.resolvedSubjectName,
+    status: r.status,
+    errors: r.errors,
+  }));
+
+  const summary = {
+    totalRows: evaluated.length,
+    readyRows: evaluated.filter((r) => r.status === 'ready').length,
+    unchangedRows: evaluated.filter((r) => r.status === 'unchanged').length,
+    lockedRows: evaluated.filter((r) => r.status === 'locked').length,
+    errorRows: evaluated.filter((r) => r.status === 'error').length,
+  };
+
+  return { evaluated, publicRows, summary };
+}
+
+adminRouter.post(
+  '/students/choices/import/preview',
+  asyncHandler(async (req, res) => {
+    const { rows } = choiceImportRequestSchema.parse(req.body);
+    const { publicRows, summary } = await evaluateChoiceImportRows(db, rows, false);
+    res.json({ summary, rows: publicRows });
+  })
+);
+
+adminRouter.post(
+  '/students/choices/import',
+  asyncHandler(async (req, res) => {
+    const { rows } = choiceImportRequestSchema.parse(req.body);
+    const result = await db.tx(async (client) => {
+      const { evaluated, publicRows, summary } = await evaluateChoiceImportRows(client, rows, true);
+      const readyByStudent = new Map<string, EvaluatedChoiceRow[]>();
+      for (const row of evaluated) {
+        if (row.status !== 'ready' || !row.studentId || !row.resolvedGroupName || !row.resolvedSubjectId) continue;
+        const list = readyByStudent.get(row.studentId) ?? [];
+        list.push(row);
+        readyByStudent.set(row.studentId, list);
+      }
+
+      let updatedCount = 0;
+      for (const studentRows of readyByStudent.values()) {
+        const first = studentRows[0];
+        await applyStudentChoices(
+          client,
+          first.studentId!,
+          first.classId!,
+          first.semester!,
+          studentRows.map((r) => ({
+            electiveGroup: r.resolvedGroupName!,
+            subjectId: r.resolvedSubjectId!,
+          }))
+        );
+        updatedCount += studentRows.length;
+      }
+
+      return {
+        summary,
+        rows: publicRows,
+        updatedCount,
+        skippedCount: evaluated.length - updatedCount,
+      };
+    });
+    res.json(result);
   })
 );
 
@@ -1843,5 +2345,175 @@ adminRouter.patch(
 
     const [form] = await loadForms('f.id = $1', [id]);
     res.json(form);
+  })
+);
+
+// ------------------------------------------------------- bulk form creation
+
+const bulkFormSchema = z.object({
+  titlePrefix: z.string().trim().max(100).default(''),
+  academicYear: yearString,
+  openDate: dateString,
+  closeDate: dateString,
+  status: z.enum(['draft', 'open', 'closed']).default('draft'),
+  questions: z
+    .array(questionSchema)
+    .min(1, 'Please add or generate at least one evaluation question.')
+    .max(30, 'A form can have at most 30 questions.'),
+});
+
+async function resolveBulkFormPlan(
+  q: Queryable,
+  input: z.infer<typeof bulkFormSchema>
+) {
+  if (input.closeDate < input.openDate) {
+    throw new HttpError(422, 'The closing date cannot be before the opening date.');
+  }
+
+  const [classesRes, existingFormsRes, latestMinRes, teacherPairsRes] = await Promise.all([
+    q.query(`select * from classes order by level, name`),
+    q.query(`select class_id, semester from forms where academic_year = $1`, [input.academicYear]),
+    q.query(
+      `select distinct on (class_id) class_id, min_attendance
+         from forms
+        order by class_id, academic_year desc, created_at desc`
+    ),
+    q.query(
+      `select distinct s.class_id, s.semester
+         from assignments a
+         join subjects s on s.id = a.subject_id
+         join teachers t on t.id = a.teacher_id
+        where a.academic_year = $1 and t.active`,
+      [input.academicYear]
+    ),
+  ]);
+
+  const existingSet = new Set(existingFormsRes.rows.map((r) => `${r.class_id}\0${r.semester}`));
+  const latestMinByClass = new Map<string, number>(
+    latestMinRes.rows.map((r) => [String(r.class_id), Number(r.min_attendance)])
+  );
+  const teacherPairSet = new Set(teacherPairsRes.rows.map((r) => `${r.class_id}\0${r.semester}`));
+
+  const rows: Array<{
+    classId: string;
+    className: string;
+    level: string;
+    course: string;
+    semester: string;
+    minAttendance: number;
+    minAttendanceSource: 'class' | 'latest_form' | 'default';
+    hasActiveTeacher: boolean;
+    action: 'create' | 'skip';
+    reason: string | null;
+  }> = [];
+
+  for (const cls of classesRes.rows) {
+    // Skip inactive classes when the active column is present and false.
+    if (cls.active === false) continue;
+
+    let minAttendance = 75;
+    let minAttendanceSource: 'class' | 'latest_form' | 'default' = 'default';
+    if (cls.min_attendance !== undefined && cls.min_attendance !== null) {
+      minAttendance = Number(cls.min_attendance);
+      minAttendanceSource = 'class';
+    } else if (latestMinByClass.has(String(cls.id))) {
+      minAttendance = latestMinByClass.get(String(cls.id))!;
+      minAttendanceSource = 'latest_form';
+    }
+
+    const semesters: string[] = Array.isArray(cls.semesters) ? cls.semesters : [];
+    for (const semester of semesters) {
+      const key = `${cls.id}\0${semester}`;
+      const alreadyExists = existingSet.has(key);
+      const hasActiveTeacher = teacherPairSet.has(key);
+      let action: 'create' | 'skip' = 'create';
+      let reason: string | null = null;
+      if (alreadyExists) {
+        action = 'skip';
+        reason = `A form already exists for ${input.academicYear}.`;
+      } else if (input.status === 'open' && !hasActiveTeacher) {
+        action = 'skip';
+        reason = 'No active teacher is assigned yet, so it cannot be opened.';
+      }
+      rows.push({
+        classId: String(cls.id),
+        className: String(cls.name),
+        level: String(cls.level),
+        course: String(cls.course),
+        semester,
+        minAttendance,
+        minAttendanceSource,
+        hasActiveTeacher,
+        action,
+        reason,
+      });
+    }
+  }
+
+  return {
+    academicYear: input.academicYear,
+    openDate: input.openDate,
+    closeDate: input.closeDate,
+    status: input.status,
+    summary: {
+      totalTargets: rows.length,
+      createCount: rows.filter((r) => r.action === 'create').length,
+      skipCount: rows.filter((r) => r.action === 'skip').length,
+    },
+    rows,
+  };
+}
+
+adminRouter.post(
+  '/forms/bulk/preview',
+  asyncHandler(async (req, res) => {
+    const input = bulkFormSchema.parse(req.body);
+    const plan = await resolveBulkFormPlan(db, input);
+    res.json(plan);
+  })
+);
+
+adminRouter.post(
+  '/forms/bulk',
+  asyncHandler(async (req, res) => {
+    const input = bulkFormSchema.parse(req.body);
+    const prefix = input.titlePrefix || 'Faculty Evaluation';
+
+    const { createdIds, skipped } = await db.tx(async (client) => {
+      const plan = await resolveBulkFormPlan(client, input);
+      const ids: string[] = [];
+      const skippedRows: Array<{ className: string; semester: string; reason: string }> = [];
+
+      for (const row of plan.rows) {
+        if (row.action === 'skip') {
+          skippedRows.push({
+            className: row.className,
+            semester: row.semester,
+            reason: row.reason ?? 'Skipped.',
+          });
+          continue;
+        }
+        const title = `${prefix} · ${row.className} (${row.semester})`;
+        const inserted = await client.query(
+          `insert into forms (title, class_id, semester, academic_year, min_attendance, open_date, close_date, status, questions_published)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $8 <> 'draft')
+           returning id`,
+          [title, row.classId, row.semester, input.academicYear, row.minAttendance, input.openDate, input.closeDate, input.status]
+        );
+        const id = String(inserted.rows[0].id);
+        await insertQuestions(client, id, input.questions);
+        ids.push(id);
+      }
+
+      return { createdIds: ids, skipped: skippedRows };
+    });
+
+    const createdForms = createdIds.length > 0 ? await loadForms('f.id = any($1::uuid[])', [createdIds]) : [];
+    res.status(201).json({
+      createdCount: createdForms.length,
+      skippedCount: skipped.length,
+      createdForms,
+      skipped,
+    });
   })
 );

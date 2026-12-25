@@ -20,6 +20,7 @@ import { api, type ImportedStudentCredential } from '../../services/api';
 import type {
   AcademicClass,
   ActiveElectiveGroup,
+  StudentChoiceImportCommitPayload,
   StudentImportRow,
   StudentPromotionCommitPayload,
   StudentRecord,
@@ -27,6 +28,8 @@ import type {
 import { EmptyState, ErrorState, LoadingState } from '../../components/StateBlocks';
 import { StudentFormSheet } from '../../components/StudentFormSheet';
 import { PromoteStudentsSheet } from '../../components/PromoteStudentsSheet';
+import { ChoicesUploadSheet } from '../../components/ChoicesUploadSheet';
+import { findBmsMajorMinorConflict } from '../../../shared/bmsElectives';
 import {
   ROLL_NUMBER_ERROR_MESSAGE,
   ROLL_NUMBER_MAX_LENGTH,
@@ -60,10 +63,12 @@ export function AdminStudentsPage() {
   const [savingChoices, setSavingChoices] = useState(false);
   const [choiceError, setChoiceError] = useState<string | null>(null);
 
-  // Add / Edit student sheet & Promote students sheet state
+  // Add / Edit student sheet, Promote students sheet & Upload choices sheet state
   const [studentFormOpen, setStudentFormOpen] = useState(false);
   const [studentFormTarget, setStudentFormTarget] = useState<Omit<StudentRecord, 'password'> | null>(null);
   const [promoteOpen, setPromoteOpen] = useState(false);
+  const [choicesUploadOpen, setChoicesUploadOpen] = useState(false);
+  const [choicesUploadNotice, setChoicesUploadNotice] = useState<string | null>(null);
   const [promotionNotice, setPromotionNotice] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -451,8 +456,27 @@ export function AdminStudentsPage() {
     );
   }, [electiveGroups, editingStudent]);
 
+  const editingStudentBmsConflict = useMemo(() => {
+    if (!editingStudent) return null;
+    const candidates: Array<{ electiveGroup: string; subjectName: string }> = [];
+    for (const g of editingStudentGroups) {
+      const selectedId = draftChoices[g.electiveGroup.toUpperCase()];
+      if (!selectedId) continue;
+      const sub = g.subjects.find((s) => s.id === selectedId);
+      if (sub) candidates.push({ electiveGroup: g.electiveGroup, subjectName: sub.name });
+    }
+    return findBmsMajorMinorConflict(
+      { name: editingStudent.className, course: editingStudent.course },
+      candidates
+    );
+  }, [editingStudent, editingStudentGroups, draftChoices]);
+
   async function handleSaveChoices() {
     if (!editingStudent) return;
+    if (editingStudentBmsConflict) {
+      setChoiceError(editingStudentBmsConflict.message);
+      return;
+    }
     setSavingChoices(true);
     setChoiceError(null);
     try {
@@ -544,6 +568,14 @@ export function AdminStudentsPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <Button
               variant="secondary"
+              onClick={() => setChoicesUploadOpen(true)}
+              disabled={classes.length === 0}
+            >
+              <Upload className="w-4 h-4" aria-hidden="true" />
+              <span>Upload choices</span>
+            </Button>
+            <Button
+              variant="secondary"
               onClick={() => setPromoteOpen(true)}
               disabled={classes.length === 0}
             >
@@ -564,6 +596,26 @@ export function AdminStudentsPage() {
           </div>
         }
       />
+
+      {choicesUploadNotice && (
+        <div
+          role="status"
+          className="rounded-[16px] bg-[#E8F5ED] px-4 py-3.5 text-[#17643A] text-[14px] flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{choicesUploadNotice}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss choices upload notice"
+            onClick={() => setChoicesUploadNotice(null)}
+            className="text-[#17643A]/70 hover:text-[#17643A] cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {promotionNotice && (
         <div
@@ -1269,12 +1321,12 @@ export function AdminStudentsPage() {
                 </span>
               </div>
             )}
-            {choiceError && (
+            {(choiceError || editingStudentBmsConflict) && (
               <div
                 role="alert"
                 className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
               >
-                {choiceError}
+                {editingStudentBmsConflict?.message ?? choiceError}
               </div>
             )}
             {editingStudentGroups.map((group) => (
@@ -1321,6 +1373,21 @@ export function AdminStudentsPage() {
         classes={classes}
         onClose={() => setPromoteOpen(false)}
         onPromoted={handlePromotionDone}
+      />
+
+      <ChoicesUploadSheet
+        open={choicesUploadOpen}
+        onClose={() => setChoicesUploadOpen(false)}
+        onImported={(result: StudentChoiceImportCommitPayload) => {
+          setChoicesUploadOpen(false);
+          setChoicesUploadNotice(
+            `Updated ${result.updatedCount} student choice${result.updatedCount === 1 ? '' : 's'}` +
+              (result.skippedCount > 0
+                ? ` (${result.skippedCount} skipped: unchanged, locked, or invalid).`
+                : '.')
+          );
+          void loadStudents();
+        }}
       />
     </div>
   );

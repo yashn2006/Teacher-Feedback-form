@@ -2921,6 +2921,200 @@ describe('SIES teacher evaluation API', () => {
       assert.equal(s2Check.pct, 85);
     });
   });
+
+  describe('bulk forms creation, standalone choices upload, and BMS rules', () => {
+    const bulkQuestions = [
+      { category: 'Teaching', text: 'Explains concepts clearly in class.' },
+      { category: 'Support', text: 'Answers student doubts patiently.' },
+    ];
+
+    it('previews and creates one form per active class and semester, keeping each class attendance minimum and skipping existing forms', async () => {
+      const clsA = (await admin.req('POST', '/api/admin/classes', {
+        name: 'Bulk Test A', level: 'FY', course: 'B.Sc. Bulk Test', division: 'A', semesters: ['Semester I', 'Semester II'],
+      })).body;
+      const clsInactive = (await admin.req('POST', '/api/admin/classes', {
+        name: 'Bulk Test Inactive', level: 'FY', course: 'B.Sc. Bulk Test', division: 'B', semesters: ['Semester I'],
+      })).body;
+
+      await db.query(`update classes set min_attendance = 82 where id = $1`, [clsA.id]);
+      await db.query(`update classes set active = false where id = $1`, [clsInactive.id]);
+
+      // Create an existing form for clsA Semester I in 2095-96 so bulk must skip it.
+      const existing = await admin.req('POST', '/api/admin/forms', {
+        title: 'Existing Bulk A S1', classId: clsA.id, semester: 'Semester I', academicYear: '2095-96',
+        minAttendance: 75, openDate: '2095-08-01', closeDate: '2095-08-31', status: 'draft', questions: bulkQuestions,
+      });
+      assert.equal(existing.status, 201, JSON.stringify(existing.body));
+
+      const preview = await admin.req('POST', '/api/admin/forms/bulk/preview', {
+        titlePrefix: 'Midterm Eval', academicYear: '2095-96', openDate: '2095-09-01', closeDate: '2095-09-15',
+        status: 'draft', questions: bulkQuestions,
+      });
+      assert.equal(preview.status, 200, JSON.stringify(preview.body));
+      const rowA1 = preview.body.rows.find((r: Json) => r.classId === clsA.id && r.semester === 'Semester I');
+      const rowA2 = preview.body.rows.find((r: Json) => r.classId === clsA.id && r.semester === 'Semester II');
+      const rowInactive = preview.body.rows.find((r: Json) => r.classId === clsInactive.id);
+      assert.equal(rowA1.action, 'skip');
+      assert.equal(rowA2.action, 'create');
+      assert.equal(rowA2.minAttendance, 82);
+      assert.equal(rowInactive, undefined);
+
+      // Opening immediately skips classes without active teachers.
+      const openPreview = await admin.req('POST', '/api/admin/forms/bulk/preview', {
+        titlePrefix: 'Open Eval', academicYear: '2095-96', openDate: '2095-09-01', closeDate: '2095-09-15',
+        status: 'open', questions: bulkQuestions,
+      });
+      assert.equal(openPreview.status, 200, JSON.stringify(openPreview.body));
+      const openRowA2 = openPreview.body.rows.find((r: Json) => r.classId === clsA.id && r.semester === 'Semester II');
+      assert.equal(openRowA2.action, 'skip');
+      assert.match(openRowA2.reason, /teacher/i);
+
+      const commit = await admin.req('POST', '/api/admin/forms/bulk', {
+        titlePrefix: 'Midterm Eval', academicYear: '2095-96', openDate: '2095-09-01', closeDate: '2095-09-15',
+        status: 'draft', questions: bulkQuestions,
+      });
+      assert.equal(commit.status, 201, JSON.stringify(commit.body));
+      const createdA2 = commit.body.createdForms.find((f: Json) => f.classId === clsA.id && f.semester === 'Semester II');
+      assert.ok(createdA2);
+      assert.equal(createdA2.minAttendance, 82);
+      assert.equal(createdA2.questions.length, 2);
+      assert.equal(commit.body.createdForms.some((f: Json) => f.classId === clsA.id && f.semester === 'Semester I'), false);
+    });
+
+    it('previews and uploads standalone student choices while protecting submitted students and preserving attendance', async () => {
+      const bms = (await admin.req('POST', '/api/admin/classes', {
+        name: 'SYBMS Choices Test', level: 'SY', course: 'BMS', division: 'A', semesters: ['Semester III'],
+      })).body;
+      const teacher = (await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'BMSCH01', name: 'Prof BMS', department: 'Management', designation: 'Assistant Professor',
+        email: 'profbms@example.test', active: true,
+      })).body;
+
+      const majFin = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'BMJ101', name: 'Corporate Finance', classId: bms.id, semester: 'Semester III', credits: 4,
+        subjectType: 'Elective', electiveGroup: 'Major',
+      })).body;
+      const majMkt = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'BMJ102', name: 'Brand Marketing', classId: bms.id, semester: 'Semester III', credits: 4,
+        subjectType: 'Elective', electiveGroup: 'Major',
+      })).body;
+      const minFin = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'BMN201', name: 'Financial Accounting Basics', classId: bms.id, semester: 'Semester III', credits: 4,
+        subjectType: 'Elective', electiveGroup: 'Minor',
+      })).body;
+      const minHr = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'BMN202', name: 'Human Resource Management', classId: bms.id, semester: 'Semester III', credits: 4,
+        subjectType: 'Elective', electiveGroup: 'Minor',
+      })).body;
+      const minOps = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'BMN203', name: 'Operations Planning', classId: bms.id, semester: 'Semester III', credits: 4,
+        subjectType: 'Elective', electiveGroup: 'Minor',
+      })).body;
+
+      await admin.req('POST', '/api/admin/assignments', {
+        classId: bms.id, semester: 'Semester III', subjectId: majFin.id, teacherId: teacher.id,
+        academicYear: '2095-96', teachingMode: 'Lecture',
+      });
+
+      const s1 = (await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26BMS901', name: 'BMS Student One', classId: bms.id, semester: 'Semester III',
+        academicYear: '2095-96', batch: null, attendancePercent: 88, choices: [],
+      })).body.student;
+      const sLocked = (await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26BMS902', name: 'BMS Locked Student', classId: bms.id, semester: 'Semester III',
+        academicYear: '2095-96', batch: null, attendancePercent: 91,
+        choices: [{ electiveGroup: 'Major', subjectId: majFin.id }],
+      })).body.student;
+
+      // Mark sLocked as having submitted feedback for this class/semester form.
+      const formRes = await admin.req('POST', '/api/admin/forms', {
+        title: 'BMS Eval', classId: bms.id, semester: 'Semester III', academicYear: '2095-96',
+        minAttendance: 75, openDate: '2095-08-01', closeDate: '2095-08-31', status: 'open', questions: bulkQuestions,
+      });
+      await db.query(
+        `insert into submissions (form_id, student_id, reference_id) values ($1, $2, 'REF-BMS-LOCKED')`,
+        [formRes.body.id, sLocked.id]
+      );
+
+      // Preview flags unknown roll, unknown group, unknown subject, locked student, and BMS Major/Minor conflict.
+      const preview = await admin.req('POST', '/api/admin/students/choices/import/preview', {
+        rows: [
+          { rowNumber: 2, rollNumber: '26BMS901', groupName: 'Major', subjectName: 'Corporate Finance' },
+          { rowNumber: 3, rollNumber: '26BMS901', groupName: 'Minor', subjectName: 'Human Resource Management' },
+          { rowNumber: 4, rollNumber: '26BMS902', groupName: 'Major', subjectName: 'Brand Marketing' },
+          { rowNumber: 5, rollNumber: '26BMS999', groupName: 'Major', subjectName: 'Corporate Finance' },
+          { rowNumber: 6, rollNumber: '26BMS901', groupName: 'Missing Group', subjectName: 'Brand Marketing' },
+        ],
+      });
+      assert.equal(preview.status, 200, JSON.stringify(preview.body));
+      assert.equal(preview.body.summary.readyRows, 2);
+      assert.equal(preview.body.summary.lockedRows, 1);
+      assert.equal(preview.body.summary.errorRows, 2);
+
+      // Commit updates only ready rows and leaves attendance and locked student intact.
+      const commit = await admin.req('POST', '/api/admin/students/choices/import', {
+        rows: [
+          { rowNumber: 2, rollNumber: '26BMS901', groupName: 'Major', subjectName: 'Corporate Finance' },
+          { rowNumber: 3, rollNumber: '26BMS901', groupName: 'Minor', subjectName: 'Human Resource Management' },
+          { rowNumber: 4, rollNumber: '26BMS902', groupName: 'Major', subjectName: 'Brand Marketing' },
+        ],
+      });
+      assert.equal(commit.status, 200, JSON.stringify(commit.body));
+      assert.equal(commit.body.updatedCount, 2);
+      assert.equal(commit.body.skippedCount, 1);
+
+      const stuCheck = (await db.query(`select attendance_percent::float as pct from students where id = $1`, [s1.id])).rows[0];
+      assert.equal(stuCheck.pct, 88);
+      const lockedChoices = (await db.query(`select subject_id from student_subject_choices where student_id = $1`, [sLocked.id])).rows;
+      assert.deepEqual(lockedChoices.map((r) => r.subject_id), [majFin.id]);
+
+      // BMS same-area check against existing saved choice (s1 already has Major = Corporate Finance).
+      const conflictSingle = await admin.req('PUT', `/api/admin/students/${s1.id}/choices`, {
+        choices: [{ electiveGroup: 'Minor', subjectId: minFin.id }],
+      });
+      assert.equal(conflictSingle.status, 422);
+      assert.equal(conflictSingle.body.code, 'BMS_MAJOR_MINOR_CONFLICT');
+
+      // BMS same-area check within the same standalone upload batch.
+      const conflictBatch = await admin.req('POST', '/api/admin/students/choices/import/preview', {
+        rows: [
+          { rowNumber: 2, rollNumber: '26BMS901', groupName: 'Major', subjectName: 'Corporate Finance' },
+          { rowNumber: 3, rollNumber: '26BMS901', groupName: 'Minor', subjectName: 'Financial Accounting Basics' },
+        ],
+      });
+      assert.equal(conflictBatch.status, 200);
+      assert.equal(conflictBatch.body.summary.errorRows, 1);
+
+      // Switching Minor to a different area (Operations) succeeds.
+      const okSwitch = await admin.req('PUT', `/api/admin/students/${s1.id}/choices`, {
+        choices: [{ electiveGroup: 'Minor', subjectId: minOps.id }],
+      });
+      assert.equal(okSwitch.status, 200, JSON.stringify(okSwitch.body));
+
+      // Non-BMS class is unaffected by Major/Minor area matching.
+      const nonBms = (await admin.req('POST', '/api/admin/classes', {
+        name: 'SYBCOM NonBMS Test', level: 'SY', course: 'B.Com', division: 'A', semesters: ['Semester III'],
+      })).body;
+      const nbMaj = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'BCM101', name: 'Corporate Finance', classId: nonBms.id, semester: 'Semester III', credits: 4,
+        subjectType: 'Elective', electiveGroup: 'Major',
+      })).body;
+      const nbMin = (await admin.req('POST', '/api/admin/subjects', {
+        code: 'BCM102', name: 'Applied Finance', classId: nonBms.id, semester: 'Semester III', credits: 4,
+        subjectType: 'Elective', electiveGroup: 'Minor',
+      })).body;
+      const nbStudent = await admin.req('POST', '/api/admin/students', {
+        rollNumber: '26BCM901', name: 'Non BMS Student', classId: nonBms.id, semester: 'Semester III',
+        academicYear: '2095-96', batch: null, attendancePercent: 80,
+        choices: [
+          { electiveGroup: 'Major', subjectId: nbMaj.id },
+          { electiveGroup: 'Minor', subjectId: nbMin.id },
+        ],
+      });
+      assert.equal(nbStudent.status, 201, JSON.stringify(nbStudent.body));
+      assert.ok(majMkt.id && minHr.id);
+    });
+  });
 });
 
 

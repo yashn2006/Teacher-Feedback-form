@@ -5,6 +5,7 @@ import type { AcademicClass, ActiveElectiveGroup, StudentRecord } from '../types
 import { Button, SelectField, Sheet, StatusPill } from './ui';
 import { sortSemesters } from '../../shared/studentPromotion';
 import { currentAcademicYear } from '../../shared/teacherImport';
+import { findBmsMajorMinorConflict } from '../../shared/bmsElectives';
 
 interface StudentFormSheetProps {
   open: boolean;
@@ -96,6 +97,19 @@ export function StudentFormSheet({
     setDraftChoices({});
   }
 
+  const bmsConflict = useMemo(() => {
+    const cls = selectedClass ?? (student ? { name: student.className, course: student.course } : null);
+    if (!cls) return null;
+    const candidates: Array<{ electiveGroup: string; subjectName: string }> = [];
+    for (const g of matchingGroups) {
+      const selectedId = draftChoices[g.electiveGroup.toUpperCase()];
+      if (!selectedId) continue;
+      const sub = g.subjects.find((s) => s.id === selectedId);
+      if (sub) candidates.push({ electiveGroup: g.electiveGroup, subjectName: sub.name });
+    }
+    return findBmsMajorMinorConflict(cls, candidates);
+  }, [selectedClass, student, matchingGroups, draftChoices]);
+
   async function handleSubmit(e?: React.FormEvent) {
     e?.preventDefault();
     setError(null);
@@ -103,6 +117,11 @@ export function StudentFormSheet({
     const trimmedName = name.trim();
     if (trimmedName.length < 2) {
       setError('Enter the student’s full name (at least 2 characters).');
+      return;
+    }
+
+    if (!student?.choicesLocked && bmsConflict) {
+      setError(bmsConflict.message);
       return;
     }
 
@@ -360,6 +379,15 @@ export function StudentFormSheet({
                 This student has already submitted feedback for this form, so their choices are
                 locked and cannot be changed.
               </span>
+            </div>
+          )}
+
+          {!student?.choicesLocked && bmsConflict && (
+            <div
+              role="alert"
+              className="rounded-[12px] bg-[#FEF3F2] px-3.5 py-2.5 text-[13px] text-[#B42318]"
+            >
+              {bmsConflict.message}
             </div>
           )}
 

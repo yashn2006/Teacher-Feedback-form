@@ -14,14 +14,36 @@
 --    history is never lost by accident.
 
 create table if not exists classes (
-  id          uuid primary key default gen_random_uuid(),
-  name        text not null unique,
-  level       text not null check (level in ('FY', 'SY', 'TY', 'PG-I', 'PG-II')),
-  course      text not null,
-  division    text not null default 'A',
-  semesters   text[] not null default '{}',
-  created_at  timestamptz not null default now()
+  id              uuid primary key default gen_random_uuid(),
+  name            text not null unique,
+  level           text not null check (level in ('FY', 'SY', 'TY', 'PG-I', 'PG-II')),
+  course          text not null,
+  division        text not null default 'A',
+  semesters       text[] not null default '{}',
+  active          boolean not null default true,
+  min_attendance  numeric(5, 2) not null default 75 check (min_attendance between 0 and 100),
+  created_at      timestamptz not null default now()
 );
+
+-- Safe additive columns for existing deployments (does not delete or overwrite existing rows).
+alter table public.classes
+  add column if not exists active boolean not null default true,
+  add column if not exists min_attendance numeric(5, 2) not null default 75;
+
+do $$
+begin
+  if not exists (
+    select 1
+      from pg_constraint
+     where conrelid = 'public.classes'::regclass
+       and conname = 'classes_min_attendance_check'
+  ) then
+    alter table public.classes
+      add constraint classes_min_attendance_check
+      check (min_attendance between 0 and 100);
+  end if;
+end
+$$;
 
 create table if not exists teachers (
   id             uuid primary key default gen_random_uuid(),

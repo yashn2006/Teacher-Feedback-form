@@ -4,19 +4,24 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   ChevronDown,
   GripVertical,
+  Layers,
   Lock,
   Plus,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { DEFAULT_QUESTIONS } from '../../data/mockDb';
+import { BulkCreateFormsSheet } from '../../components/BulkCreateFormsSheet';
 import {
   AI_QUESTION_LIMITS,
   QUESTION_CATEGORIES,
   type AcademicClass,
+  type BulkFormCommitPayload,
   type EvaluationForm,
   type EvaluationQuestion,
   type FormStatus,
@@ -77,6 +82,8 @@ export function AdminFormsPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [showBuilder, setShowBuilder] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const [builderStep, setBuilderStep] = useState<BuilderStep>('details');
   const [editingFormId, setEditingFormId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
@@ -371,12 +378,42 @@ export function AdminFormsPage() {
         title="Forms"
         subtitle="Create semester evaluation forms, configure attendance thresholds, and track live response rates."
         actions={
-          <Button variant="primary" onClick={openNewBuilder} disabled={saving}>
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>Create evaluation form</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="secondary"
+              onClick={() => setBulkOpen(true)}
+              disabled={saving || classes.length === 0}
+            >
+              <Layers className="w-4 h-4" aria-hidden="true" />
+              <span>Create for all classes</span>
+            </Button>
+            <Button variant="primary" onClick={openNewBuilder} disabled={saving}>
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Create evaluation form</span>
+            </Button>
+          </div>
         }
       />
+
+      {bulkNotice && (
+        <div
+          role="status"
+          className="rounded-[16px] bg-[#E8F5ED] px-4 py-3.5 text-[#17643A] text-[14px] flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{bulkNotice}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss bulk form notice"
+            onClick={() => setBulkNotice(null)}
+            className="text-[#17643A]/70 hover:text-[#17643A] cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Stepped Form Builder */}
       <AnimatePresence initial={false}>
@@ -1062,6 +1099,21 @@ export function AdminFormsPage() {
           })}
         </div>
       )}
+
+      <BulkCreateFormsSheet
+        open={bulkOpen}
+        onClose={() => setBulkOpen(false)}
+        onCreated={(result: BulkFormCommitPayload) => {
+          setBulkOpen(false);
+          setBulkNotice(
+            `Created ${result.createdCount} evaluation form${result.createdCount === 1 ? '' : 's'}` +
+              (result.skippedCount > 0
+                ? ` and skipped ${result.skippedCount} existing or ineligible class semester${result.skippedCount === 1 ? '' : 's'}.`
+                : '.')
+          );
+          void loadForms();
+        }}
+      />
 
       <ConfirmSheet
         open={confirmRegenerateOpen}

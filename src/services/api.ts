@@ -4,6 +4,8 @@ import {
   AdminUser,
   AnalysisFilters,
   AnalysisReportPayload,
+  BulkFormCommitPayload,
+  BulkFormPreviewPayload,
   ClassLevel,
   EvaluationForm,
   EvaluationQuestion,
@@ -12,6 +14,9 @@ import {
   GenerateQuestionsRequest,
   StaffSession,
   StaffTeacherAiReport,
+  StudentChoiceImportCommitPayload,
+  StudentChoiceImportPreviewPayload,
+  StudentChoiceImportRowInput,
   StudentDashboardPayload,
   StudentImportRow,
   StudentPromotionCommitPayload,
@@ -66,11 +71,15 @@ export const API_ENDPOINTS = {
   students: '/api/admin/students',
   studentById: (id: string) => `/api/admin/students/${id}`,
   studentsImport: '/api/admin/students/import',
+  studentsChoicesImportPreview: '/api/admin/students/choices/import/preview',
+  studentsChoicesImport: '/api/admin/students/choices/import',
   studentsPromotePreview: '/api/admin/students/promote/preview',
   studentsPromote: '/api/admin/students/promote',
   studentChoices: (id: string) => `/api/admin/students/${id}/choices`,
   studentResetPassword: (id: string) => `/api/admin/students/${id}/reset-password`,
   forms: '/api/admin/forms',
+  formsBulkPreview: '/api/admin/forms/bulk/preview',
+  formsBulk: '/api/admin/forms/bulk',
   formStatus: (id: string) => `/api/admin/forms/${id}/status`,
   aiGenerateQuestions: '/api/ai/generate-questions',
   analysis: '/api/admin/analysis',
@@ -504,6 +513,22 @@ export const api = {
     }>('POST', API_ENDPOINTS.studentsImport, { rows: rows.filter((r) => r.valid) });
   },
 
+  previewChoicesImport(rows: StudentChoiceImportRowInput[]) {
+    return request<StudentChoiceImportPreviewPayload>(
+      'POST',
+      API_ENDPOINTS.studentsChoicesImportPreview,
+      { rows }
+    );
+  },
+
+  commitChoicesImport(rows: StudentChoiceImportRowInput[]) {
+    return request<StudentChoiceImportCommitPayload>(
+      'POST',
+      API_ENDPOINTS.studentsChoicesImport,
+      { rows }
+    );
+  },
+
   resetStudentPassword(id: string) {
     return request<{ rollNumber: string; name: string; tempPassword: string }>(
       'POST',
@@ -528,6 +553,28 @@ export const api = {
     questions: EvaluationQuestion[];
   }) {
     return request<EvaluationForm>('POST', API_ENDPOINTS.forms, payload);
+  },
+
+  previewBulkForms(payload: {
+    titlePrefix?: string;
+    academicYear: string;
+    openDate: string;
+    closeDate: string;
+    status: FormStatus;
+    questions: EvaluationQuestion[];
+  }) {
+    return request<BulkFormPreviewPayload>('POST', API_ENDPOINTS.formsBulkPreview, payload);
+  },
+
+  createBulkForms(payload: {
+    titlePrefix?: string;
+    academicYear: string;
+    openDate: string;
+    closeDate: string;
+    status: FormStatus;
+    questions: EvaluationQuestion[];
+  }) {
+    return request<BulkFormCommitPayload>('POST', API_ENDPOINTS.formsBulk, payload);
   },
 
   updateFormStatus(formId: string, status: FormStatus) {
