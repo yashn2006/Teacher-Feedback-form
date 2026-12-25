@@ -1,10 +1,11 @@
 import { bandFor } from '../shared/ratingBand';
-import type {
-  Teacher,
-  TeacherAnalysisFilters,
-  TeacherAnalysisListItem,
-  TeacherReportPayload,
-  TeacherReportRow,
+import {
+  QUESTION_CATEGORIES,
+  type Teacher,
+  type TeacherAnalysisFilters,
+  type TeacherAnalysisListItem,
+  type TeacherReportPayload,
+  type TeacherReportRow,
 } from '../src/types';
 import {
   addRatings,
@@ -127,6 +128,17 @@ function categoryAverages(rows: ScoredRow[]) {
     .sort((a, b) => a.category.localeCompare(b.category));
 }
 
+function computeTotalMarksOutOf20(categories: Array<{ category: string; average: number }>): number | null {
+  const byCategory = new Map(categories.map((entry) => [entry.category, entry.average]));
+  let total = 0;
+  for (const category of QUESTION_CATEGORIES) {
+    const score = byCategory.get(category);
+    if (typeof score !== 'number' || !Number.isFinite(score)) return null;
+    total += score;
+  }
+  return round2(total);
+}
+
 function teacherTrend(rows: AnalysisRow[]): TeacherReportPayload['trend'] {
   const byPeriod = new Map<string, AnalysisRow[]>();
   for (const row of rows) {
@@ -219,6 +231,7 @@ export async function getTeacherReport(
       }
     : undefined;
 
+  const categories = categoryAverages(teacherRows);
   return {
     ...teacher,
     ...summary,
@@ -226,7 +239,9 @@ export async function getTeacherReport(
     responseCount: publishCount(summary.responseCount),
     hiddenRowCount: selectedTeacherRows.length - teacherRows.length,
     rows: selectedTeacherRows.map((row) => toReportRow(row, byAssignment.get(row.assignment_id), !isTeacher)),
-    categories: categoryAverages(teacherRows),
+    categories,
+    // Total marks out of 20 is strictly for admin and HOD only. Never send it to teachers.
+    ...(isTeacher ? {} : { totalMarksOutOf20: computeTotalMarksOutOf20(categories) }),
     questions,
     strengths: isTeacher ? [] : questions.slice(0, strengthCount),
     improvements: isTeacher ? [] : questions.slice(questions.length - improvementCount).reverse(),

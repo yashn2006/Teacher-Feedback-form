@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it, type TestContext } from 'node:test';
 import jwt from 'jsonwebtoken';
 import { bandFor } from '../shared/ratingBand';
+import { buildTeacherAiInput } from '../server/teacherAiInput';
 import { QUESTION_CATEGORIES } from '../src/types';
 import type { AnalysisReportPayload, EvaluationQuestion, TeacherAiReportContent, TeacherAnalysisListItem, TeacherReportPayload } from '../src/types';
 
@@ -3113,6 +3114,160 @@ describe('SIES teacher evaluation API', () => {
       });
       assert.equal(nbStudent.status, 201, JSON.stringify(nbStudent.body));
       assert.ok(majMkt.id && minHr.id);
+    });
+  });
+
+  describe('teacher total marks out of 20 (admin and HOD only)', () => {
+    it('returns the sum of the 4 category averages for admin and HOD, respects <5 and course scope, and omits it for teachers and AI input', async () => {
+      const csCourse = 'B.Sc. Computer Science';
+      const itCourse = 'B.Sc. Information Technology';
+      const year = '2096-97';
+      const semester = 'Semester I';
+
+      const teacher = (await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'TMK001', name: 'Prof Total Marks', department: 'Computing',
+        designation: 'Assistant Professor', email: 'totalmarks@example.test', active: true,
+      })).body;
+
+      // Provision teacher login so we can verify server omission on the teacher endpoint.
+      const loginRes = await admin.req('POST', `/api/admin/teachers/${teacher.id}/create-login`, {
+        email: 'totalmarks.login@example.test',
+      });
+      assert.equal(loginRes.status, 201);
+      const tClient = new Client(base);
+      assert.equal((await tClient.req('POST', '/api/auth/admin/login', {
+        email: 'totalmarks.login@example.test', password: loginRes.body.tempPassword,
+      })).status, 200);
+      assert.equal((await tClient.req('POST', '/api/auth/admin/change-password', {
+        currentPassword: loginRes.body.tempPassword, newPassword: 'NewPassword#99',
+      })).status, 200);
+
+      // Seed 1 CS class with ALL 4 categories (>= 5 responses -> 4 + 3 + 5 + 2 = 14 / 20)
+      // and 1 IT class with ALL 4 categories (>= 5 responses -> 5 + 5 + 5 + 5 = 20 / 20).
+      // Also seed a second teacher whose 4th category ONLY has 4 responses (< 5 hidden -> totalMarksOutOf20 must be null).
+      const partialTeacher = (await admin.req('POST', '/api/admin/teachers', {
+        employeeCode: 'TMK002', name: 'Prof Partial Marks', department: 'Computing',
+        designation: 'Assistant Professor', email: 'partialmarks@example.test', active: true,
+      })).body;
+
+      await db.tx(async (client) => {
+        async function seedClassScores(name: string, course: string, tId: string, n: number, scores: [number, number, number, number]) {
+          const cls = (await client.query(
+            `insert into classes (name, course, level, semesters) values ($1, $2, 'FY', array[$3::text]) returning id`,
+            [name, course, semester]
+          )).rows[0];
+          const sub = (await client.query(
+            `insert into subjects (class_id, code, name, semester) values ($1, $2, 'Marks Sub', $3) returning id`,
+            [cls.id, `MK${Math.floor(Math.random() * 900 + 100)}`, semester]
+          )).rows[0];
+          const form = (await client.query(
+            `insert into forms (title, class_id, academic_year, semester, status, open_date, close_date)
+             values ($1, $2, $3, $4, 'closed', current_date - 10, current_date - 1) returning id`,
+            [`Form ${name}`, cls.id, year, semester]
+          )).rows[0];
+          const qRes = await client.query<{ id: string }>(
+            `insert into form_questions (form_id, sort_order, category, text)
+             select $1, pos, cat, 'Question for ' || cat
+               from unnest($2::text[]) with ordinality as q(cat, pos)
+             returning id`,
+            [form.id, [...QUESTION_CATEGORIES]]
+          );
+          const asgn = (await client.query(
+            `insert into assignments (subject_id, teacher_id, academic_year, teaching_mode)
+             values ($1, $2, $3, 'Lecture') returning id`,
+            [sub.id, tId, year]
+          )).rows[0];
+          const resp = await client.query<{ id: string }>(
+            `insert into responses (form_id, assignment_id)
+             select $1, $2 from generate_series(1, $3::int) returning id`,
+            [form.id, asgn.id, n]
+          );
+          const ratingIds: string[] = [];
+          const ratingQs: string[] = [];
+          const ratingScores: number[] = [];
+          for (const r of resp.rows) {
+            qRes.rows.forEach((q, idx) => {
+              ratingIds.push(r.id);
+              ratingQs.push(q.id);
+              ratingScores.push(scores[idx]);
+            });
+          }
+          await client.query(
+            `insert into response_ratings select * from unnest($1::uuid[], $2::uuid[], $3::int[])`,
+            [ratingIds, ratingQs, ratingScores]
+          );
+        }
+
+        await seedClassScores('Marks CS Class', csCourse, teacher.id, 5, [4, 3, 5, 2]);
+        await seedClassScores('Marks IT Class', itCourse, teacher.id, 5, [5, 5, 5, 5]);
+        // Partial teacher: only 3 categories in visible class, 4th only in hidden (<5) class.
+        const clsPartial = (await client.query(
+          `insert into classes (name, course, level, semesters) values ('Marks Partial Vis', $1, 'FY', array[$2::text]) returning id`,
+          [csCourse, semester]
+        )).rows[0];
+        const subPartial = (await client.query(
+          `insert into subjects (class_id, code, name, semester) values ($1, 'MKP1', 'Partial Sub', $2) returning id`,
+          [clsPartial.id, semester]
+        )).rows[0];
+        const formPartial = (await client.query(
+          `insert into forms (title, class_id, academic_year, semester, status, open_date, close_date)
+           values ('Partial Form', $1, $2, $3, 'closed', current_date - 10, current_date - 1) returning id`,
+          [clsPartial.id, year, semester]
+        )).rows[0];
+        const qPartial = await client.query<{ id: string }>(
+          `insert into form_questions (form_id, sort_order, category, text)
+           select $1, pos, cat, 'Partial Q ' || cat
+             from unnest($2::text[]) with ordinality as q(cat, pos)
+           returning id`,
+          [formPartial.id, [...QUESTION_CATEGORIES.slice(0, 3)]]
+        );
+        const asgnPartial = (await client.query(
+          `insert into assignments (subject_id, teacher_id, academic_year, teaching_mode)
+           values ($1, $2, $3, 'Lecture') returning id`,
+          [subPartial.id, partialTeacher.id, year]
+        )).rows[0];
+        const respPartial = await client.query<{ id: string }>(
+          `insert into responses (form_id, assignment_id)
+           select $1, $2 from generate_series(1, 5) returning id`,
+          [formPartial.id, asgnPartial.id]
+        );
+        for (const r of respPartial.rows) {
+          for (const q of qPartial.rows) {
+            await client.query(
+              `insert into response_ratings (response_id, question_id, score) values ($1, $2, 4)`,
+              [r.id, q.id]
+            );
+          }
+        }
+        await seedClassScores('Marks Partial Hidden', csCourse, partialTeacher.id, 4, [5, 5, 5, 5]);
+      });
+
+      const qs = new URLSearchParams({ academicYear: year, semester }).toString();
+
+      // Admin sees mean across BOTH visible classes: (4.5 + 4 + 5 + 3.5) = 17 / 20.
+      const adminRes = await admin.req('GET', `/api/admin/analysis/teachers/${teacher.id}?${qs}`);
+      assert.equal(adminRes.status, 200);
+      assert.equal(adminRes.body.totalMarksOutOf20, 17);
+
+      // HOD (CS) sees ONLY CS class: (4 + 3 + 5 + 2) = 14 / 20.
+      const hodRes = await hodCs.req('GET', `/api/admin/analysis/teachers/${teacher.id}?${qs}`);
+      assert.equal(hodRes.status, 200);
+      assert.equal(hodRes.body.totalMarksOutOf20, 14);
+
+      // Missing category (or hidden <5 category) returns null ("Not available").
+      const partialRes = await admin.req('GET', `/api/admin/analysis/teachers/${partialTeacher.id}?${qs}`);
+      assert.equal(partialRes.status, 200);
+      assert.equal(partialRes.body.totalMarksOutOf20, null);
+
+      // Teacher MUST NOT receive totalMarksOutOf20 at all.
+      const teacherRes = await tClient.req('GET', `/api/admin/analysis/teachers/${teacher.id}?${qs}`);
+      assert.equal(teacherRes.status, 200);
+      assert.equal('totalMarksOutOf20' in teacherRes.body, false);
+
+      // AI report input builder MUST NOT include totalMarksOutOf20.
+      const aiInput = buildTeacherAiInput(adminRes.body as TeacherReportPayload, false);
+      assert.equal('totalMarksOutOf20' in aiInput.metrics, false);
+      assert.equal(JSON.stringify(aiInput).includes('totalMarksOutOf20'), false);
     });
   });
 });

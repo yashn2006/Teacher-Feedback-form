@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, EyeOff, FileText } from 'lucide-react';
+import { ArrowLeft, EyeOff, FileSpreadsheet, FileText } from 'lucide-react';
 import { Link, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { MIN_RESPONSES_TO_SHOW } from '../../../shared/analysisPrivacy';
 import type { StaffLayoutContext } from '../../components/AdminLayout';
@@ -10,7 +10,7 @@ import {
   TeacherAiReportPanel,
 } from '../../components/TeacherAiReportPanel';
 import { api, ApiError } from '../../services/api';
-import { downloadTeacherReportPdf } from '../../services/feedbackExports';
+import { downloadTeacherReportExcel, downloadTeacherReportPdf } from '../../services/feedbackExports';
 import type {
   AdminUser,
   AnalysisComment,
@@ -465,7 +465,7 @@ function TeacherReport({
   const [error, setError] = useState<Error | null>(null);
   const [retry, setRetry] = useState(0);
   const [includeComments, setIncludeComments] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'pdf' | 'xlsx' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [hidingId, setHidingId] = useState<string | null>(null);
 
@@ -489,23 +489,28 @@ function TeacherReport({
   }, [teacherId, academicYear, semester, retry, onFilterOptions]);
 
   const isTeacher = role === 'teacher';
+  const showTotalMarks =
+    !isTeacher &&
+    report !== null &&
+    Object.prototype.hasOwnProperty.call(report, 'totalMarksOutOf20');
   const backQuery = new URLSearchParams({ tab: 'teachers', academicYear, semester }).toString();
   const hasScore = report !== null && report.overallAverage !== null;
   const canIncludeComments =
     role === 'admin' &&
     report?.scope.course === null &&
     report.comments.some((comment) => comment.id);
+  const exporting = exportingFormat !== null;
   const downloadDisabled = exporting || hidingId !== null;
   const unavailable = error instanceof ApiError && (error.status === 403 || error.status === 404);
   const yearLabel = academicYear === 'ALL' ? 'All academic years' : `Academic year ${academicYear}`;
   const semesterLabel = semester === 'ALL' ? 'All semesters' : semester;
 
-  async function handleDownloadPdf() {
+  async function handleDownload(format: 'pdf' | 'xlsx') {
     if (!hasScore || downloadDisabled) return;
     const include = canIncludeComments && includeComments;
-    setIncludeComments(false);
+    if (format === 'pdf') setIncludeComments(false);
     setExportError(null);
-    setExporting(true);
+    setExportingFormat(format);
     try {
       const filters = { academicYear, semester };
       const latest = await api.getTeacherReport(teacherId, filters);
@@ -515,11 +520,19 @@ function TeacherReport({
             if (err instanceof ApiError && err.code === 'AI_REPORT_OUT_OF_SCOPE') return null;
             throw err;
           });
-      downloadTeacherReportPdf(latest, include, interpretation);
+      if (format === 'xlsx') {
+        downloadTeacherReportExcel(latest, false, interpretation);
+      } else {
+        downloadTeacherReportPdf(latest, include, interpretation);
+      }
     } catch (err) {
-      setExportError(err instanceof Error ? err.message : 'Unable to download the teacher PDF.');
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : `Unable to download the teacher ${format === 'xlsx' ? 'Excel' : 'PDF'} report.`
+      );
     } finally {
-      setExporting(false);
+      setExportingFormat(null);
     }
   }
 
@@ -557,12 +570,24 @@ function TeacherReport({
                   Include anonymous comments in PDF
                 </label>
               )}
+              {!isTeacher && (
+                <Button
+                  variant="secondary"
+                  disabled={downloadDisabled}
+                  loading={exportingFormat === 'xlsx'}
+                  loadingLabel="Preparing Excel…"
+                  onClick={() => void handleDownload('xlsx')}
+                >
+                  <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+                  <span>Download Excel</span>
+                </Button>
+              )}
               <Button
                 variant="primary"
                 disabled={downloadDisabled}
-                loading={exporting}
+                loading={exportingFormat === 'pdf'}
                 loadingLabel="Preparing PDF…"
-                onClick={handleDownloadPdf}
+                onClick={() => void handleDownload('pdf')}
               >
                 <FileText className="h-4 w-4" aria-hidden="true" />
                 <span>Download PDF</span>
@@ -621,6 +646,16 @@ function TeacherReport({
                 </span>
               )}
             </div>
+            {showTotalMarks && (
+              <div className="pt-2 mt-1 border-t border-white/15 w-full flex items-baseline justify-between sm:justify-end gap-2 text-[13px]">
+                <span className="text-white/65">Total marks</span>
+                <span className="font-heading font-bold text-white tabular-nums">
+                  {report.totalMarksOutOf20 !== null && report.totalMarksOutOf20 !== undefined
+                    ? `${report.totalMarksOutOf20.toFixed(2)} / 20`
+                    : 'Not available'}
+                </span>
+              </div>
+            )}
           </div>
         )}
       </Panel>
@@ -676,6 +711,16 @@ function TeacherReport({
                       average,
                     }))}
                   />
+                  {showTotalMarks && (
+                    <div className="pt-3.5 border-t border-[#101A2E]/[0.07] flex flex-wrap items-baseline justify-between gap-2 text-[14px]">
+                      <span className="font-semibold text-[#101A2E]">Total marks (4 categories)</span>
+                      <span className="font-heading text-[18px] font-bold text-[#0E6E78] tabular-nums">
+                        {report.totalMarksOutOf20 !== null && report.totalMarksOutOf20 !== undefined
+                          ? `${report.totalMarksOutOf20.toFixed(2)} / 20`
+                          : 'Not available'}
+                      </span>
+                    </div>
+                  )}
                 </ReportSection>
                 {!isTeacher && <BenchmarkComparison report={report} isHod={role === 'hod'} />}
               </div>

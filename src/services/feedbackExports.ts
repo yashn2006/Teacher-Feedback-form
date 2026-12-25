@@ -133,11 +133,13 @@ function interpretationTable(report: TeacherAiReport): ReportTable {
   };
 }
 
-export function downloadTeacherReportPdf(report: TeacherReportPayload, includeComments = false, interpretation?: TeacherAiReport | null) {
+function teacherReportDocument(report: TeacherReportPayload, includeComments = false, interpretation?: TeacherAiReport | null) {
   const responses = publishCount(report.responseCount);
   if (report.overallAverage === null || responses === null) throw new Error(noResults);
 
   const isTeacherView = report.filterOptions !== undefined;
+  const includeTotal = !isTeacherView && Object.prototype.hasOwnProperty.call(report, 'totalMarksOutOf20');
+  const totalValue: ReportCell = report.totalMarksOutOf20 ?? unavailable;
   const period = periodLabels(report.scope);
   const benchmarks: ReportCell[][] = [
     ['Teacher', report.overallAverage],
@@ -153,7 +155,9 @@ export function downloadTeacherReportPdf(report: TeacherReportPayload, includeCo
       rows: [
         ['Teacher', report.name], ['Department', report.department],
         ['Academic year', period.year], ['Semester', period.semester], ['Course scope', period.course],
-        ['Overall average (/5)', report.overallAverage], ['Rating band', report.band ?? unavailable],
+        ['Overall average (/5)', report.overallAverage],
+        ...(includeTotal ? [['Total marks (/20)', totalValue] as ReportCell[]] : []),
+        ['Rating band', report.band ?? unavailable],
         ['Visible responses', responses],
       ],
     },
@@ -174,7 +178,10 @@ export function downloadTeacherReportPdf(report: TeacherReportPayload, includeCo
     },
     {
       name: 'Category Averages', headers: ['Category', 'Average (/5)'],
-      rows: report.categories.map(({ category, average }) => [category, average]),
+      rows: [
+        ...report.categories.map(({ category, average }) => [category, average]),
+        ...(includeTotal ? [['Total marks (/20)', totalValue] as ReportCell[]] : []),
+      ],
     },
     ...(isTeacherView ? [questionTable('Question Results', report.questions)] : [
       { name: 'Benchmark Comparison', headers: ['Group', 'Average (/5)'], rows: benchmarks },
@@ -200,8 +207,33 @@ export function downloadTeacherReportPdf(report: TeacherReportPayload, includeCo
     }
   }
 
-  const filename = exportFilename('Teacher_Feedback', report.name, period.year, period.semester, period.course);
-  savePdf('Teacher Feedback Report', filename, tables);
+  return {
+    title: 'Teacher Feedback Report',
+    filename: exportFilename('Teacher_Feedback', report.name, period.year, period.semester, period.course),
+    tables,
+  };
+}
+
+function saveExcel(filename: string, tables: ReportTable[]) {
+  const workbook = XLSX.utils.book_new();
+  for (const table of tables) {
+    const sheet = XLSX.utils.aoa_to_sheet([table.headers, ...table.rows]);
+    sheet['!cols'] = table.headers.map((header, index) => ({
+      wch: Math.min(52, table.rows.reduce((width, row) => Math.max(width, String(row[index]).length + 2), header.length + 2)),
+    }));
+    XLSX.utils.book_append_sheet(workbook, sheet, table.name);
+  }
+  XLSX.writeFile(workbook, `${filename}.xlsx`);
+}
+
+export function downloadTeacherReportPdf(report: TeacherReportPayload, includeComments = false, interpretation?: TeacherAiReport | null) {
+  const { title, filename, tables } = teacherReportDocument(report, includeComments, interpretation);
+  savePdf(title, filename, tables);
+}
+
+export function downloadTeacherReportExcel(report: TeacherReportPayload, includeComments = false, interpretation?: TeacherAiReport | null) {
+  const { filename, tables } = teacherReportDocument(report, includeComments, interpretation);
+  saveExcel(filename, tables);
 }
 
 function analysisDocument(report: AnalysisReportPayload) {
@@ -267,13 +299,5 @@ export function downloadAnalysisPdf(report: AnalysisReportPayload) {
 
 export function downloadAnalysisExcel(report: AnalysisReportPayload) {
   const { filename, tables } = analysisDocument(report);
-  const workbook = XLSX.utils.book_new();
-  for (const table of tables) {
-    const sheet = XLSX.utils.aoa_to_sheet([table.headers, ...table.rows]);
-    sheet['!cols'] = table.headers.map((header, index) => ({
-      wch: Math.min(52, table.rows.reduce((width, row) => Math.max(width, String(row[index]).length + 2), header.length + 2)),
-    }));
-    XLSX.utils.book_append_sheet(workbook, sheet, table.name);
-  }
-  XLSX.writeFile(workbook, `${filename}.xlsx`);
+  saveExcel(filename, tables);
 }

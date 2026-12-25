@@ -325,6 +325,8 @@ export interface TeacherReportPayload extends Omit<TeacherAnalysisListItem, 'res
   responseCount: number | null;
   rows: TeacherReportRow[];
   categories: Array<{ category: string; average: number }>;
+  /** Sum of the 4 category averages (/20), or null if any category lacks a score. Omitted server-side for teachers. */
+  totalMarksOutOf20?: number | null;
   questions: TeacherReportQuestion[];
   strengths: TeacherReportQuestion[];
   improvements: TeacherReportQuestion[];
